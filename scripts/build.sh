@@ -1,0 +1,483 @@
+#!/usr/bin/env bash
+# TAS-AN00 / HarmonyOS 3.0 开源内核（Linux 5.10.43, kirin990_cs2）CI 编译
+# 在 ubuntu:20.04 容器内执行；骨架参考 YOUXUEPAI_U60_Kernel_Action_Builder
+#
+# 路径约定（由 workflow 的 docker run 挂载）：
+#   /repo           只读：本仓库（baseline/、patches/、scripts/）
+#   /workspace      可写：源码树、工具链、两个 out、日志、产物
+#
+# 环境变量（由 workflow -e 传入）：
+#   DOWNLOAD_URL      华为开源包地址（含 &，脚本内已加引号）
+#   CLANG_URL         clang-r353983c 包地址（googlesource 不通时换镜像）
+#   BUILD_KERNEL      true / false
+#   PATCH_SET         none | ksu | all（none = 只编原样树）
+#   DFROOT_REPO      可选，DFRoot 源码仓库；空 = 跳过 dfroot.ko
+#   MAKE_JOBS         并行度（公共 runner 4 vCPU，默认 4）
+#
+# 设计原则：任何一步失败只记 steps.tsv，不中断，最后一定产出报告。
+# 两个阶段共用一份源码树，但用两个独立 O= 目录：
+#   out-stock  原样华为树 → Module.symvers（给 dfroot.ko 对 MODVERSIONS CRC）
+#   out-ksu    打补丁树   → Image.gz（KSU 内置内核）
+# dfroot.ko 加载进的是【当前运行的原厂内核】，绝不能用打过 KSU 补丁的
+# 符号表，否则导出符号 CRC 一变就 -ENOEXEC。
+set -uo pipefail
+
+WS=/workspace
+REPO=/repo
+BASE=$REPO/baseline
+PDIR=$REPO/patches
+OUT=$WS/out
+LOGS=$OUT/logs
+ART=$OUT/artifacts
+SRC=$WS/src
+TC=$WS/toolchain
+OUT_STOCK=$WS/out-stock
+OUT_KSU=$WS/out-ksu
+
+ARCHIVE_NAME=AN00_HarmonyOS3_0_0_opensource_tar.gz
+DOWNLOAD_URL=${DOWNLOAD_URL:-"https://download-c1.huawei.com/download/downloadCenter?downloadId=87005650A285AB8FB8D8DB066851A61A&version=D3F4567EAEF20E1233EA9E4645706426&siteCode=worldwide"}
+# 与 U60 仓库已验证的 +archive/<tag>/<dir>.tar.gz 形式一致；
+# runner 上若 googlesource 不通，把整包传到自己的 GitHub Release 再换 CLANG_URL。
+CLANG_URL=${CLANG_URL:-"https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/android-10.0.0_r1/clang-r353983c.tar.gz"}
+AARCH64_GCC_URL=${AARCH64_GCC_URL:-"https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9"}
+BUILD_KERNEL=${BUILD_KERNEL:-"true"}
+PATCH_SET=${PATCH_SET:-"none"}
+DFROOT_REPO=${DFROOT_REPO:-""}
+MAKE_JOBS=${MAKE_JOBS:-"4"}
+
+mkdir -p "$OUT" "$LOGS" "$ART" "$SRC" "$TC" "$OUT_STOCK" "$OUT_KSU"
+
+STATUS=$OUT/steps.tsv
+: > "$STATUS"
+step() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$STATUS"; echo "[$2] $1: $3"; }
+log()  { echo "----- $* -----"; }
+
+echo "=========================================================="
+echo " TAS-AN00 5.10.43 内核 | 容器 $(grep -E '^VERSION_ID' /etc/os-release)"
+echo " clang  : $(basename "$(dirname "$CLANG_URL")")/$(basename "$CLANG_URL")"
+echo " patch  : $PATCH_SET   build: $BUILD_KERNEL   jobs: $MAKE_JOBS"
+echo "=========================================================="
+log "0. 磁盘基线"
+df -h "$WS" | tee "$LOGS/disk_start.txt"
+
+###############################################################################
+# 1. 工具链：clang-r353983c + aarch64-linux-android-4.9 + 双 triple binutils
+###############################################################################
+log "1/6 下载 AOSP 工具链（对齐 README_Kernel.txt：clang-r353983c / gcc 4.9）"
+
+CLANG_DIR="$TC/clang-r353983c"
+if [ -x "$CLANG_DIR/bin/clang" ]; then
+  step toolchain_clang OK "已存在，跳过下载"
+else
+  if curl -fL --retry 5 --retry-all-errors --retry-delay 10 \
+       --connect-timeout 30 --max-time 1800 \
+       "$CLANG_URL" -o "$TC/clang-r353983c.tar.gz" \
+       && [ -s "$TC/clang-r353983c.tar.gz" ]; then
+    mkdir -p "$CLANG_DIR"
+    if tar -xf "$TC/clang-r353983c.tar.gz" -C "$CLANG_DIR" 2>"$LOGS/clang_unpack.err"; then
+      step toolchain_clang OK "下载并解包 $(du -h "$TC/clang-r353983c.tar.gz" | cut -f1)"
+    else
+      step toolchain_clang FAIL "解包失败，见 clang_unpack.err；换 CLANG_URL 重跑"
+    fi
+  else
+    step toolchain_clang FAIL "clang 包下载失败；在 workflow 输入 CLANG_URL 换镜像后重跑"
+  fi
+fi
+
+clone_gcc() {
+  local name="$1" url="$2" dir="$TC/$1"
+  if compgen -G "$dir/bin/*-gcc" >/dev/null 2>&1; then step "toolchain_$name" OK "已存在"; return; fi
+  if git clone --depth=1 "$url" "$dir" >"$LOGS/${name}_clone.log" 2>&1; then
+    step "toolchain_$name" OK "clone 完成"
+  else
+    step "toolchain_$name" FAIL "clone 失败，见 ${name}_clone.log；可换 GitHub 镜像"
+  fi
+}
+clone_gcc aarch64-linux-android-4.9 "$AARCH64_GCC_URL"
+
+export PATH="$CLANG_DIR/bin:$TC/aarch64-linux-android-4.9/bin:$PATH"
+if "$CLANG_DIR/bin/clang" -v >"$LOGS/clang_version.txt" 2>&1; then
+  step toolchain_verify OK "$(grep -m1 'clang version' "$LOGS/clang_version.txt")"
+else
+  step toolchain_verify FAIL "clang 不可执行，编译步骤大概率失败"
+fi
+
+# 双 triple binutils（照抄 U60 排错结论）：
+# AOSP prebuilts/gcc 仓库的 binutils 不在 $TC/.../bin/ 下（那里只有 gcc/g++ driver），
+# 而在 <triple>/bin/ 之类子目录；不软链的话 VDSO 会回退到 x86 as，满屏 no such instruction。
+GCC_DIR="$TC/aarch64-linux-android-4.9"
+GNU_BIN="$TC/gnu-triple-bin"
+mkdir -p "$GNU_BIN"
+
+AS_BIN=""
+for pat in 'aarch64-linux-android-as' 'as'; do
+  AS_BIN=$(find "$GCC_DIR" -type f -name "$pat" -perm -u+x 2>/dev/null | head -1)
+  [ -n "$AS_BIN" ] && break
+done
+BINUTILS_DIR=""
+[ -n "$AS_BIN" ] && BINUTILS_DIR=$(dirname "$AS_BIN")
+
+TOOLS="as ld ld.bfd ar nm objcopy objdump ranlib readelf strip size strings addr2line"
+N_LINK=0
+if [ -n "$BINUTILS_DIR" ]; then
+  for t in $TOOLS; do
+    src=""
+    for cand in "$BINUTILS_DIR/aarch64-linux-android-$t" "$BINUTILS_DIR/$t"; do
+      if [ -x "$cand" ]; then src="$cand"; break; fi
+    done
+    [ -z "$src" ] && continue
+    ln -sf "$src" "$GNU_BIN/aarch64-linux-gnu-$t"
+    ln -sf "$src" "$GNU_BIN/aarch64-linux-android-$t"
+    N_LINK=$((N_LINK+1))
+  done
+  step toolchain_binutils_src OK "AOSP binutils 目录：$BINUTILS_DIR，软链 $N_LINK 个工具"
+else
+  step toolchain_binutils_src WARN "AOSP gcc 目录里没找到 as，改用 apt 兜底"
+fi
+export PATH="$GNU_BIN${BINUTILS_DIR:+:$BINUTILS_DIR}:$PATH"
+
+if ! command -v aarch64-linux-gnu-as >/dev/null 2>&1; then
+  if apt-get update -qq >"$LOGS/apt_update.log" 2>&1 && \
+     apt-get install -y -qq binutils-aarch64-linux-gnu >>"$LOGS/apt_install.log" 2>&1; then
+    for t in $TOOLS; do
+      if [ -x "/usr/bin/aarch64-linux-gnu-$t" ] && [ ! -e "$GNU_BIN/aarch64-linux-android-$t" ]; then
+        ln -sf "/usr/bin/aarch64-linux-gnu-$t" "$GNU_BIN/aarch64-linux-android-$t"
+      fi
+    done
+    step toolchain_apt_binutils OK "apt 安装 binutils-aarch64-linux-gnu 兜底成功"
+  else
+    step toolchain_apt_binutils FAIL "apt 装不上，见 apt_*.log"
+  fi
+fi
+
+if command -v aarch64-linux-gnu-as >/dev/null 2>&1; then
+  step toolchain_gnu_as OK "$(aarch64-linux-gnu-as --version 2>&1 | head -1)"
+else
+  step toolchain_gnu_as FAIL "仍无 aarch64-linux-gnu-as；VDSO 必定回退 x86 as"
+fi
+
+###############################################################################
+# 2. 下载 + 多层解压 + 定位 Code_Opensource
+###############################################################################
+log "2/6 下载并解压华为开源包"
+
+DEST="$WS/$ARCHIVE_NAME"
+if [ -f "$DEST" ] && [ "$(stat -c %s "$DEST")" -gt 100000000 ]; then
+  step download OK "已存在，跳过下载"
+else
+  # URL 含 & —— 必须整体加引号，否则 shell 会截断到 downloadId 为止
+  if curl --fail --location --show-error --silent \
+       --retry 5 --retry-all-errors --retry-delay 10 \
+       --connect-timeout 30 --max-time 1800 \
+       -A 'Mozilla/5.0 (X11; Linux x86_64)' -H 'Accept: */*' \
+       -o "$DEST" "$DOWNLOAD_URL"; then
+    step download OK "$(du -h "$DEST" | cut -f1)"
+  else
+    step download FAIL "curl 失败；检查下载中心直链是否需要 Referer/Cookie"
+  fi
+fi
+
+if [ -f "$DEST" ]; then
+  SIZE=$(stat -c %s "$DEST")
+  if [ "$SIZE" -lt 100000000 ]; then
+    step archive_check FAIL "体积仅 $SIZE 字节，疑似 HTML 错误页而非 gz 包"
+  elif gzip -t "$DEST" 2>"$LOGS/gzip_test.err"; then
+    step archive_check OK "gzip 完整性通过，$SIZE 字节"
+    sha256sum "$DEST" | tee "$LOGS/archive.sha256"
+  else
+    step archive_check FAIL "gzip -t 失败，见 gzip_test.err"
+  fi
+  cp "$DEST" "$SRC/"
+fi
+
+find_code_tree() {
+  find "$SRC" -maxdepth 8 -type d -name 'Code_Opensource' -print -quit 2>/dev/null || true
+}
+
+TREE=""
+for round in 1 2 3 4; do
+  TREE=$(find_code_tree)
+  [ -n "$TREE" ] && break
+  log "  解压轮次 $round"
+  while IFS= read -r f; do
+    kind=$(file -b "$f")
+    case "$kind" in
+      *gzip\ compressed*|*tar\ archive*|*POSIX\ tar*|*GNU\ tar*)
+        d="${f}.unpack"
+        mkdir -p "$d"
+        if tar -xf "$f" -C "$d" 2>"$LOGS/tar_${round}.err"; then
+          rm -f "$f"
+        elif gzip -dc "$f" > "$WS/inner.bin" 2>/dev/null; then
+          mv "$WS/inner.bin" "$d/inner.bin"
+          rm -f "$f"
+        else
+          rmdir "$d" 2>/dev/null || true
+        fi
+        ;;
+    esac
+  done < <(find "$SRC" -type f -printf '%s %p\n' | sort -rn | cut -d' ' -f2-)
+done
+
+TREE=$(find_code_tree)
+if [ -z "$TREE" ]; then
+  step unpack FAIL "4 轮后仍找不到 Code_Opensource；见 tar_*.err"
+  KROOT=""
+else
+  step unpack OK "$TREE"
+  log "  Code_Opensource 内容"
+  ls -la "$TREE" | tee "$LOGS/tree_listing.txt"
+  cp "$TREE/README_Kernel.txt" "$ART/README_Kernel.txt" 2>/dev/null || true
+  cp "$TREE/README_Version.txt" "$ART/README_Version.txt" 2>/dev/null || true
+  cp "$TREE/README_MODULE.txt" "$ART/README_MODULE.txt" 2>/dev/null || true
+  cat "$TREE/README_Kernel.txt" > "$LOGS/README_Kernel.txt" 2>/dev/null || true
+  cat "$TREE/README_Version.txt" > "$LOGS/README_Version.txt" 2>/dev/null || true
+
+  # external/ 600M：host 工具 + autotest 元数据，不进 make；
+  # 且含 METADATA 目录，正是手机端 EISDIR 报错的来源。
+  if [ -d "$TREE/external" ]; then
+    rm -rf "$TREE/external"
+    step drop_external OK "删除 external/（600M，不参与内核构建）"
+  fi
+
+  KROOT=""
+  MF=$(find "$TREE" -maxdepth 3 -name Makefile \
+        -exec grep -l 'PATCHLEVEL = 10' {} + 2>/dev/null | head -n 1 || true)
+  [ -n "$MF" ] && KROOT=$(dirname "$MF")
+  if [ -n "$KROOT" ]; then
+    step kernel_root OK "$KROOT"
+    grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL|NAME)' "$KROOT/Makefile" | tee "$LOGS/kernel_version.txt"
+  else
+    step kernel_root FAIL "未定位到含 PATCHLEVEL = 10 的 Makefile"
+  fi
+fi
+
+if [ -n "$KROOT" ]; then
+  # 防止 LOCALVERSION 自动追加 '+'
+  : > "$KROOT/.scmversion"
+  step scmversion OK "写入空 .scmversion"
+
+  # README_Kernel.txt 要求把 clang-r353983c 放到 $(kernel)/../../prebuilts/clang/host/linux-x86
+  CLANG_RPATH="$(dirname "$(dirname "$KROOT")")/prebuilts/clang/host/linux-x86"
+  mkdir -p "$CLANG_RPATH"
+  ln -sfn "$CLANG_DIR" "$CLANG_RPATH/clang-r353983c"
+  step clang_rpath OK "$CLANG_RPATH/clang-r353983c -> $CLANG_DIR"
+
+  # 只探测、不改源码：命令行变量优先级高于 Makefile 内赋值
+  grep -n -E 'CROSS_COMPILE|CLANG|REAL_CC|prebuilts/clang' "$KROOT/Makefile" \
+    > "$LOGS/makefile_toolchain_probe.txt" 2>/dev/null || true
+  step makefile_probe OK "见 makefile_toolchain_probe.txt（不改 Makefile）"
+  df -h "$WS" | tee "$LOGS/disk_after_unpack.txt"
+fi
+
+###############################################################################
+# 3. 阶段 A：原样树编译（Module.symvers 给 dfroot.ko）
+###############################################################################
+MAKEV="ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- CLANG_TRIPLE=aarch64-linux-gnu-"
+MAKEV="$MAKEV REAL_CC=$CLANG_DIR/bin/clang CONFIG_SECTION_MISMATCH_WARN_ONLY=y"
+
+config_into() {
+  local out="$1" tag="$2"
+  if [ -f "$BASE/tas.config" ]; then
+    cp "$BASE/tas.config" "$out/.config"
+    if make $MAKEV O="$out" olddefconfig >"$LOGS/${tag}_olddefconfig.log" 2>&1; then
+      step "${tag}_config" OK "baseline/tas.config → olddefconfig"
+    else
+      step "${tag}_config" FAIL "olddefconfig 失败，见 ${tag}_olddefconfig.log"
+    fi
+  elif [ -n "$KROOT" ]; then
+    if make $MAKEV O="$out" merge_kirin990_defconfig >"$LOGS/${tag}_defconfig.log" 2>&1; then
+      step "${tag}_config" OK "merge_kirin990_defconfig（无 baseline/tas.config，走内置 defconfig）"
+    else
+      step "${tag}_config" FAIL "merge_kirin990_defconfig 失败，见 ${tag}_defconfig.log"
+    fi
+  else
+    step "${tag}_config" SKIP "无源码树"
+  fi
+}
+
+build_into() {
+  local out="$1" tag="$2" target="${3:-Image.gz}"
+  if make $MAKEV O="$out" -j"$MAKE_JOBS" "$target" \
+       2>&1 | tee "$LOGS/${tag}_build.log"; then
+    step "$tag" OK "$target 编译完成"
+    return 0
+  else
+    step "$tag" FAIL "编译失败；完整日志见 ${tag}_build.log"
+    return 1
+  fi
+}
+
+if [ "$BUILD_KERNEL" != "true" ]; then
+  step build_stock SKIP "BUILD_KERNEL=false"
+elif [ -z "$KROOT" ] || [ ! -x "$CLANG_DIR/bin/clang" ]; then
+  step build_stock SKIP "缺源码树或 clang"
+else
+  log "3/6 阶段 A：原样树"
+  config_into "$OUT_STOCK" stock
+  build_into "$OUT_STOCK" build_stock Image.gz || true
+fi
+
+###############################################################################
+# 4. 补丁：离线做好的 diff 直接 patch -p1（git diff --no-index 产物兼容）
+###############################################################################
+log "4/6 应用补丁（PATCH_SET=$PATCH_SET）"
+
+shopt -s nullglob
+ALL_PATCHES=( "$PDIR"/*.diff "$PDIR"/*.patch )
+shopt -u nullglob
+PATCHES=()
+case "$PATCH_SET" in
+  none) ;;
+  ksu) for p in "${ALL_PATCHES[@]}"; do case "$(basename "$p")" in 0[1-4]-*) PATCHES+=("$p");; esac; done ;;
+  all)  PATCHES=( "${ALL_PATCHES[@]}" ) ;;
+  *)    step patch WARN "未知 PATCH_SET=$PATCH_SET，按 none 处理" ;;
+esac
+
+if [ "$PATCH_SET" = "none" ]; then
+  step patch OK "保持原样树（dfroot.ko 的符号 CRC 需要它）"
+elif [ "${#PATCHES[@]}" -eq 0 ]; then
+  step patch WARN "PATCH_SET=$PATCH_SET 但 patches/ 下无匹配文件"
+elif [ -z "$KROOT" ]; then
+  step patch SKIP "无源码树"
+else
+  BAD=0
+  for p in "${PATCHES[@]}"; do
+    if ! patch -p1 --dry-run --forward -d "$KROOT" < "$p" >"$LOGS/$(basename "$p").dryrun" 2>&1; then
+      step "patch_dryrun_$(basename "$p")" FAIL "上下文漂移，见 $(basename "$p").dryrun"
+      BAD=1
+    fi
+  done
+  if [ "$BAD" -eq 0 ]; then
+    for p in "${PATCHES[@]}"; do
+      patch -p1 --forward -d "$KROOT" < "$p" >>"$LOGS/patch_apply.log" 2>&1
+      step "patch_$(basename "$p")" OK "已应用"
+    done
+    : > "$KROOT/.scmversion"
+  else
+    step patch FAIL "存在 dry-run 失败，全部跳过应用，避免半吊子树"
+  fi
+fi
+
+# ReSukiSU 手动 hook 清单：缺一条官方会直接编译失败
+if [ -n "$KROOT" ]; then
+  log "  manual hook 清单"
+  : > "$LOGS/hook_checklist.txt"
+  for spec in \
+    'fs/stat.c:ksu_handle_stat' \
+    'fs/exec.c:ksu_handle_execveat' \
+    'fs/open.c:ksu_handle_faccessat' \
+    'kernel/reboot.c:ksu_handle_reboot' \
+    'drivers/input/input.c:ksu_handle_input_event' \
+    'kernel/sys.c:ksu_handle_setresuid' \
+    'fs/read_write.c:ksu_handle_read' \
+    'security/selinux/selinuxfs.c:ksu_handle_selinux'; do
+    f="${spec%%:*}"; sym="${spec##*:}"
+    if grep -q "$sym" "$KROOT/$f" 2>/dev/null; then
+      echo "OK      $f ($sym)" | tee -a "$LOGS/hook_checklist.txt"
+    else
+      echo "MISSING $f ($sym)" | tee -a "$LOGS/hook_checklist.txt"
+    fi
+  done
+  step hook_checklist OK "见 hook_checklist.txt（PATCH_SET=none 时全 MISSING 属预期）"
+fi
+
+###############################################################################
+# 5. 阶段 B：打补丁树编译 + 可选 dfroot.ko
+###############################################################################
+if [ "$BUILD_KERNEL" != "true" ]; then
+  step build_ksu SKIP "BUILD_KERNEL=false"
+elif [ "$PATCH_SET" = "none" ]; then
+  step build_ksu SKIP "PATCH_SET=none，无补丁树可编"
+elif [ -z "$KROOT" ]; then
+  step build_ksu SKIP "无源码树"
+else
+  log "5/6 阶段 B：补丁树"
+  config_into "$OUT_KSU" ksu
+  build_into "$OUT_KSU" build_ksu Image.gz || true
+fi
+
+log "5b. 可选：dfroot.ko（用原样树的 Module.symvers）"
+if [ -z "$DFROOT_REPO" ]; then
+  step dfroot_ko SKIP "未设置 DFROOT_REPO（填上 DFRoot 仓库地址即启用）"
+elif [ ! -f "$OUT_STOCK/Module.symvers" ]; then
+  step dfroot_ko SKIP "缺 out-stock/Module.symvers，先让阶段 A 编译成功"
+else
+  if git clone --depth=1 "$DFROOT_REPO" "$WS/DFRoot" >"$LOGS/dfroot_clone.log" 2>&1; then
+    LKM="$WS/DFRoot/lkm"
+    if [ -f "$LKM/Makefile" ]; then
+      cp "$OUT_STOCK/Module.symvers" "$LKM/Module.symvers"
+      if make -C "$OUT_STOCK" M="$LKM" ARCH=arm64 $MAKEV -j"$MAKE_JOBS" \
+           2>&1 | tee "$LOGS/dfroot_build.log"; then
+        KO=$(find "$LKM" -name 'dfroot*.ko' -print -quit)
+        if [ -n "$KO" ]; then
+          objcopy --strip-unneeded "$KO" 2>/dev/null || true
+          cp "$KO" "$ART/dfroot-kirin990-5.10.43.ko"
+          modinfo "$ART/dfroot-kirin990-5.10.43.ko" > "$LOGS/dfroot_modinfo.txt" 2>&1 || true
+          step dfroot_ko OK "$(du -h "$ART/dfroot-kirin990-5.10.43.ko" | cut -f1)，见 dfroot_modinfo.txt"
+        else
+          step dfroot_ko FAIL "make 成功但未找到 dfroot*.ko"
+        fi
+      else
+        step dfroot_ko FAIL "见 dfroot_build.log"
+      fi
+    else
+      step dfroot_ko SKIP "DFRoot 仓库里没有 lkm/Makefile，结构不同需适配"
+    fi
+  else
+    step dfroot_ko FAIL "clone 失败，见 dfroot_clone.log"
+  fi
+fi
+
+###############################################################################
+# 6. 归集产物 + summary
+###############################################################################
+log "6/6 归集产物"
+
+collect() {
+  local out="$1" tag="$2"
+  [ -d "$out" ] || return 0
+  mkdir -p "$ART/$tag"
+  for f in "$out/.config" "$out/include/generated/autoconf.h" \
+           "$out/vmlinux" "$out/Module.symvers" \
+           "$out/arch/arm64/boot/Image.gz" "$out/arch/arm64/boot/Image.gz-dtb"; do
+    [ -f "$f" ] && cp -f "$f" "$ART/$tag/" 2>/dev/null || true
+  done
+  [ -f "$out/.config" ] && cp -f "$out/.config" "$ART/$tag/final.config"
+}
+collect "$OUT_STOCK" stock
+collect "$OUT_KSU" ksu
+
+[ -f "$OUT/steps.tsv" ] && cp "$OUT/steps.tsv" "$ART/steps.tsv"
+cp -r "$LOGS" "$ART/logs" 2>/dev/null || true
+
+STOCK_STATUS=$(awk -F'\t' '$1=="build_stock"{print $2}' "$STATUS" | tail -1)
+KSU_STATUS=$(awk -F'\t' '$1=="build_ksu"{print $2}' "$STATUS" | tail -1)
+[ -z "$STOCK_STATUS" ] && STOCK_STATUS="SKIP"
+[ -z "$KSU_STATUS" ] && KSU_STATUS="SKIP"
+
+{
+  echo "# TAS-AN00 / Kirin 990 5G · 5.10.43 内核编译"
+  echo
+  echo "| 项 | 结果 |"
+  echo "|---|---|"
+  echo "| 阶段 A 原样树 | **$STOCK_STATUS** |"
+  echo "| 阶段 B 补丁树 | **$KSU_STATUS** |"
+  echo "| 补丁集 | \`$PATCH_SET\` |"
+  echo "| 配置 | $([ -f "$BASE/tas.config" ] && echo 'baseline/tas.config' || echo 'merge_kirin990_defconfig（内置）') |"
+  echo "| 工具链 | clang-r353983c + aarch64-linux-android-4.9 |"
+  echo
+  echo "产物：\`stock/Module.symvers\`（dfroot.ko 对 CRC）、\`stock/Image.gz\`、\`ksu/Image.gz\`、\`logs/\`"
+  echo
+  echo "> \`dfroot.ko\` 必须用 **stock** 的 Module.symvers：它加载进当前运行的原厂内核，"
+  echo "> KSU 补丁会改导出符号 CRC，用错就是 \`-ENOEXEC\`。"
+  echo
+  echo "### steps.tsv"
+  echo '```'
+  cat "$STATUS"
+  echo '```'
+} > "$OUT/summary.md"
+cp "$OUT/summary.md" "$ART/summary.md"
+
+step done OK "stock=$STOCK_STATUS ksu=$KSU_STATUS"
+log "最终磁盘"
+df -h "$WS" | tee "$LOGS/disk_end.txt"

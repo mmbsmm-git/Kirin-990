@@ -1,0 +1,210 @@
+name: TAS-AN00 5.10.43 内核编译（CI 自行下载解压）
+
+# 骨架来自 YOUXUEPAI_U60_Kernel_Action_Builder：
+#   YAML 只做编排，主逻辑全在 scripts/build.sh
+#   slimhub 腾空间 + 12G swap + GHCR 固化依赖镜像
+#   steps.tsv 记账、verdict 判定、Artifact 留存
+# 差异：不再 clone 内核源码仓库，改为 CI 从华为下载中心取 gz 包并多层解压；
+#       原样树 / 补丁树两个独立 O= 目录；Release 默认关闭。
+
+on:
+  workflow_dispatch:
+    inputs:
+      DOWNLOAD_URL:
+        description: '华为开源包直链（含 &，脚本内已加引号）'
+        required: true
+        default: 'https://download-c1.huawei.com/download/downloadCenter?downloadId=87005650A285AB8FB8D8DB066851A61A&version=D3F4567EAEF20E1233EA9E4645706426&siteCode=worldwide'
+      CLANG_URL:
+        description: 'clang-r353983c 包地址（googlesource 不通时换镜像）'
+        required: true
+        default: 'https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/android-10.0.0_r1/clang-r353983c.tar.gz'
+      BUILD_KERNEL:
+        description: '是否真的编译'
+        required: true
+        type: choice
+        options: ['true', 'false']
+        default: 'true'
+      PATCH_SET:
+        description: '补丁集：none=原样树；ksu=01~04 号 KSU 移植补丁；all=全部'
+        required: true
+        type: choice
+        options: ['none', 'ksu', 'all']
+        default: 'none'
+      MAKE_JOBS:
+        description: 'make 并行度（公共 runner 4 vCPU）'
+        required: true
+        default: '4'
+      DFROOT_REPO:
+        description: '可选：DFRoot 源码仓库 URL；留空跳过 dfroot.ko'
+        required: false
+        default: ''
+      PUBLISH_RELEASE:
+        description: '是否发 Release（默认否，只留 Artifact）'
+        required: true
+        type: choice
+        options: ['false', 'true']
+        default: 'false'
+
+jobs:
+  build:
+    name: 编译 TAS-AN00 内核
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: write
+      packages: write      # 推 GHCR 预构建镜像
+    env:
+      # Dockerfile / install-deps.sh 没改 → 镜像继续复用，不用换 tag
+      IMAGE_TAG: kirin990-5.10-builder:latest
+
+    steps:
+    - name: 显示运行参数
+      run: |
+        echo "::group::参数"
+        echo "DOWNLOAD_URL     : ${{ github.event.inputs.DOWNLOAD_URL }}"
+        echo "CLANG_URL        : ${{ github.event.inputs.CLANG_URL }}"
+        echo "BUILD_KERNEL     : ${{ github.event.inputs.BUILD_KERNEL }}"
+        echo "PATCH_SET        : ${{ github.event.inputs.PATCH_SET }}"
+        echo "MAKE_JOBS        : ${{ github.event.inputs.MAKE_JOBS }}"
+        echo "DFROOT_REPO      : ${{ github.event.inputs.DFROOT_REPO }}"
+        echo "PUBLISH_RELEASE  : ${{ github.event.inputs.PUBLISH_RELEASE }}"
+        echo "::endgroup::"
+
+    - name: 检出仓库 (Check Out)
+      uses: actions/checkout@v4
+
+    # 公共 runner 只有 14GB SSD，内核树 1.25G + external 600M + 两个 out，
+    # 清掉 Android SDK / Java / 浏览器等大件是刚需；retain vcs 保住 gh CLI。
+    - name: 清理环境（保留 Docker）
+      uses: rokibhasansagar/slimhub_actions@main
+      with:
+        retain: "docker_buildkit,docker_imgcache,vcs"
+
+    - name: 初始化工作目录
+      id: pwd
+      run: |
+        mkdir -p workspace
+        cd workspace
+        echo "workspace-folder=$(pwd)" >> "$GITHUB_OUTPUT"
+
+    - name: 设置交换空间 (Swap)
+      uses: pierotofy/set-swap-space@master
+      with:
+        swap-size-gb: 12
+
+    - name: 拉取预构建镜像（不存在才构建并固化一次）
+      run: |
+        set -e
+        REPO_LOWER=$(echo "${{ github.repository }}" | tr 'A-Z' 'a-z')
+        IMAGE="ghcr.io/${REPO_LOWER}/${IMAGE_TAG}"
+        echo "Using image: $IMAGE"
+        echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+        echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+        export DOCKER_BUILDKIT=1
+        if docker pull "$IMAGE"; then
+          echo "使用 GHCR 现成镜像（依赖已固化）: $IMAGE"
+        else
+          echo "GHCR 暂无镜像，构建并推送（仅首次）..."
+          docker build --cache-from "$IMAGE" -t "$IMAGE" -f Dockerfile .
+          docker push "$IMAGE"
+          echo "镜像已固化到 GHCR: $IMAGE"
+        fi
+
+    # /repo 只读放 baseline + patches + scripts，/workspace 可写放源码 / 工具链 / out。
+    - name: 容器内 下载 / 解压 / 配置 / 编译
+      run: |
+        set -e
+        WS="${{ steps.pwd.outputs.workspace-folder }}"
+        docker run --rm \
+          -v "$WS:/workspace" \
+          -v "${{ github.workspace }}:/repo:ro" \
+          -e DOWNLOAD_URL="${{ github.event.inputs.DOWNLOAD_URL }}" \
+          -e CLANG_URL="${{ github.event.inputs.CLANG_URL }}" \
+          -e BUILD_KERNEL="${{ github.event.inputs.BUILD_KERNEL }}" \
+          -e PATCH_SET="${{ github.event.inputs.PATCH_SET }}" \
+          -e MAKE_JOBS="${{ github.event.inputs.MAKE_JOBS }}" \
+          -e DFROOT_REPO="${{ github.event.inputs.DFROOT_REPO }}" \
+          "$IMAGE" bash -e -c 'bash /repo/scripts/build.sh'
+
+    - name: 写入 Step Summary
+      if: always()
+      run: |
+        SUM="${{ steps.pwd.outputs.workspace-folder }}/out/summary.md"
+        if [ -f "$SUM" ]; then
+          cat "$SUM" >> "$GITHUB_STEP_SUMMARY"
+        else
+          echo "## TAS-AN00 5.10.43" >> "$GITHUB_STEP_SUMMARY"
+          echo "summary 未生成，请看上方日志与 Artifact。" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    # build.sh 用 set -uo pipefail，失败不中断，所以不能靠 job 成功与否判断。
+    - name: 判定编译结果
+      id: verdict
+      if: ${{ !cancelled() }}
+      run: |
+        TS="${{ steps.pwd.outputs.workspace-folder }}/out/steps.tsv"
+        if [ -f "$TS" ] && awk -F'\t' '$1=="build_stock" && $2=="OK" {ok=1} END {exit ok?0:1}' "$TS"; then
+          echo "build_ok=true" >> "$GITHUB_OUTPUT"
+          echo "阶段 A: OK"
+        else
+          echo "build_ok=false" >> "$GITHUB_OUTPUT"
+          echo "阶段 A: 非 OK → 跳过 Release，仅保留 Artifact"
+        fi
+
+    - name: 打包成功产物
+      id: package
+      if: ${{ !cancelled() && github.event.inputs.PUBLISH_RELEASE == 'true' && steps.verdict.outputs.build_ok == 'true' }}
+      run: |
+        set -e
+        command -v zip >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq zip; }
+        WS="${{ steps.pwd.outputs.workspace-folder }}"
+        PKG="${{ runner.temp }}/tas-kernel-${{ github.run_id }}.zip"
+        rm -f "$PKG"
+        ( cd "$WS/out" && zip -q -r "$PKG" artifacts logs steps.tsv summary.md )
+        ls -lh "$PKG"
+        echo "pkg=$PKG" >> "$GITHUB_OUTPUT"
+        {
+          echo "## TAS-AN00 / 5.10.43 · 编译成功"
+          echo
+          echo "| 项 | 值 |"
+          echo "|---|---|"
+          echo "| run | \`${{ github.run_id }}\` |"
+          echo "| 源码 | 华为下载中心 \`AN00_HarmonyOS3_0_0_opensource_tar.gz\` |"
+          echo "| 补丁集 | \`${{ github.event.inputs.PATCH_SET }}\` |"
+          echo
+          echo "产物：\`stock/Module.symvers\`、\`stock/Image.gz\`、\`ksu/Image.gz\`、\`logs/\`"
+          echo
+          echo '### steps.tsv'
+          echo '```'
+          cat "$WS/out/steps.tsv"
+          echo '```'
+        } > "${{ runner.temp }}/tas-release-notes.md"
+
+    - name: 发布到 Releases
+      if: ${{ !cancelled() && github.event.inputs.PUBLISH_RELEASE == 'true' && steps.verdict.outputs.build_ok == 'true' }}
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: tas-kernel-${{ github.run_id }}
+        name: TAS-AN00 5.10.43 ${{ github.run_id }} (build OK)
+        body_path: ${{ runner.temp }}/tas-release-notes.md
+        overwrite_files: true
+        files: |
+          ${{ steps.package.outputs.pkg }}
+          ${{ steps.pwd.outputs.workspace-folder }}/out/steps.tsv
+          ${{ steps.pwd.outputs.workspace-folder }}/out/summary.md
+          ${{ steps.pwd.outputs.workspace-folder }}/out/artifacts/stock/Module.symvers
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: 上传产物与日志 (Artifact)
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: tas-kernel-build-${{ github.run_id }}
+        retention-days: 30
+        if-no-files-found: warn
+        path: |
+          ${{ steps.pwd.outputs.workspace-folder }}/out/summary.md
+          ${{ steps.pwd.outputs.workspace-folder }}/out/steps.tsv
+          ${{ steps.pwd.outputs.workspace-folder }}/out/artifacts/
