@@ -406,7 +406,11 @@ else
     LKM="$WS/DFRoot/lkm"
     if [ -f "$LKM/Makefile" ]; then
       cp "$OUT_STOCK/Module.symvers" "$LKM/Module.symvers"
-      if make -C "$OUT_STOCK" M="$LKM" ARCH=arm64 $MAKEV -j"$MAKE_JOBS" \
+      # 外部模块 kbuild：源码树 -C + O= 指向已整编过的 stock 输出目录，
+      # 保证用同一份 Module.symvers / autoconf.h / 编译器。
+      # 注：上游 lkm/Makefile 是给 DDK 容器 + KMI 变量用的，若它自己再设
+      # KDIR / 调 make -C，会与这里的 M= 冲突，见 dfroot_build.log 再适配。
+      if make -C "$KROOT" O="$OUT_STOCK" M="$LKM" $MAKEV -j"$MAKE_JOBS" \
            2>&1 | tee "$LOGS/dfroot_build.log"; then
         KO=$(find "$LKM" -name 'dfroot*.ko' -print -quit)
         if [ -n "$KO" ]; then
