@@ -1,0 +1,55 @@
+276:CLANG_PREBUILTS_PATH ?= $(srctree)/../../prebuilts/cfi_clang/linux-x86/cfi_clang/
+279:CLANG_PREBUILTS_PATH ?= $(srctree)/../../tools/open_source/clang/clang-r383902b/
+285:CLANG_PREBUILTS_PATH ?= $(srctree)/../../prebuilts/clang/host/linux-x86/clang-r416183b1/
+288:CLANG_PREBUILT_BIN := $(CLANG_PREBUILTS_PATH)bin/
+289:export CLANG_PREBUILTS_PATH
+404:# CROSS_COMPILE specify the prefix used for all executables used
+406:# are prefixed with $(CROSS_COMPILE).
+407:# CROSS_COMPILE can be set on the command line
+408:# make CROSS_COMPILE=ia64-linux-
+409:# Alternatively CROSS_COMPILE can be set in the environment.
+410:# Default value for CROSS_COMPILE is not to prefix executables
+411:# Note: Some architectures assign CROSS_COMPILE in their arch/*/Makefile
+453:HOSTCC       = $(CLANG_PREBUILT_BIN)clang
+454:HOSTCXX      = $(CLANG_PREBUILT_BIN)clang++
+473:CC		= $(CLANG_PREBUILT_BIN)clang
+474:LD		= $(CLANG_PREBUILT_BIN)ld.lld
+475:AR		= $(CLANG_PREBUILT_BIN)llvm-ar
+476:NM		= $(CLANG_PREBUILT_BIN)llvm-nm
+477:OBJCOPY		= $(CLANG_PREBUILT_BIN)llvm-objcopy
+478:OBJDUMP		= $(CLANG_PREBUILT_BIN)llvm-objdump
+479:READELF		= $(CLANG_PREBUILT_BIN)llvm-readelf
+480:STRIP		= $(CLANG_PREBUILT_BIN)llvm-strip
+485:CC		= $(wildcard $(CCACHE)) $(CROSS_COMPILE)gcc
+486:LD		= $(CROSS_COMPILE)ld
+487:AR		= $(CROSS_COMPILE)ar
+488:NM		= $(CROSS_COMPILE)nm
+489:OBJCOPY		= $(CROSS_COMPILE)objcopy
+490:OBJDUMP		= $(CROSS_COMPILE)objdump
+491:READELF		= $(CROSS_COMPILE)readelf
+492:STRIP		= $(CROSS_COMPILE)strip
+579:CLANG_FLAGS :=
+581:export ARCH SRCARCH CONFIG_SHELL BASH HOSTCC KBUILD_HOSTCFLAGS CROSS_COMPILE LD CC
+636:ifneq ($(CROSS_COMPILE),)
+637:CLANG_TRIPLE	?= aarch64-linux-gnu-
+638:CLANG_FLAGS	+= --target=$(notdir $(CLANG_TRIPLE:%-=%))
+639:GCC_TOOLCHAIN_DIR := $(dir $(shell which $(CROSS_COMPILE)elfedit))
+640:CLANG_FLAGS	+= --prefix=$(GCC_TOOLCHAIN_DIR)$(notdir $(CROSS_COMPILE))
+644:CLANG_FLAGS	+= --gcc-toolchain=$(GCC_TOOLCHAIN)
+647:CLANG_FLAGS	+= -no-integrated-as
+649:CLANG_FLAGS	+= -Werror=unknown-warning-option
+650:KBUILD_CFLAGS	+= $(CLANG_FLAGS)
+651:KBUILD_AFLAGS	+= $(CLANG_FLAGS)
+652:export CLANG_FLAGS
+656:# Some architectures define CROSS_COMPILE in arch/$(SRCARCH)/Makefile.
+750:RETPOLINE_CFLAGS_CLANG := -mretpoline-external-thunk
+751:RETPOLINE_VDSO_CFLAGS_CLANG := -mretpoline
+752:RETPOLINE_CFLAGS := $(call cc-option,$(RETPOLINE_CFLAGS_GCC),$(call cc-option,$(RETPOLINE_CFLAGS_CLANG)))
+753:RETPOLINE_VDSO_CFLAGS := $(call cc-option,$(RETPOLINE_VDSO_CFLAGS_GCC),$(call cc-option,$(RETPOLINE_VDSO_CFLAGS_CLANG)))
+763:# because some architectures define CROSS_COMPILE there.
+854:ifdef CONFIG_CC_IS_CLANG
+858:# CLANG uses a _MergedGlobals as optimization, but this breaks modpost, as the
+988:ifdef CONFIG_LTO_CLANG
+989:ifdef CONFIG_LTO_CLANG_THIN
+1012:ifdef CONFIG_CFI_CLANG
+2037:ifdef CONFIG_CC_IS_CLANG
