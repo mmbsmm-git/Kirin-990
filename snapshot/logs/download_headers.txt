@@ -1,5 +1,5 @@
 HTTP/2 200 
-date: Fri, 25 Dec 2026 12:09:58 GMT
+date: Fri, 25 Dec 2026 12:40:34 GMT
 content-type: application/octet-stream
 content-length: 601707490
 server: openresty
@@ -9,11 +9,10 @@ x-server-process-time: 0.114
 x-upstream-process-time: 0.071
 x-alb-server: ALB
 x-alb-hit: req-hd-bl
-x-ccdn-expires: 598151
-via: LA-MEX-mexicocity-EDGE3-CACHE1[4],LA-MEX-mexicocity-EDGE3-CACHE1[0,TCP_HIT,2],LA-MEX-mexicocity-GLOBAL1-CACHE22[1738],LA-MEX-mexicocity-GLOBAL1-CACHE22[1736,TCP_MISS,1737],LA-BRA-saopaulo-GLOBAL1-CACHE18[1094],LA-BRA-saopaulo-GLOBAL1-CACHE8[1088,TCP_MISS,1093],EA-HKG-GLOBAL1-CACHE15[6],EA-HKG-GLOBAL1-CACHE22[0,TCP_HIT,3]
+x-ccdn-expires: 596315
+via: LA-MEX-mexicocity-EDGE3-CACHE2[10],LA-MEX-mexicocity-EDGE3-CACHE2[3,TCP_MISS,8],LA-MEX-mexicocity-EDGE3-CACHE1[0,TCP_HIT,3],LA-MEX-mexicocity-GLOBAL1-CACHE22[1738],LA-MEX-mexicocity-GLOBAL1-CACHE22[1736,TCP_MISS,1737],LA-BRA-saopaulo-GLOBAL1-CACHE18[1094],LA-BRA-saopaulo-GLOBAL1-CACHE8[1088,TCP_MISS,1093],EA-HKG-GLOBAL1-CACHE15[6],EA-HKG-GLOBAL1-CACHE22[0,TCP_HIT,3]
 x-hcs-proxy-type: 1
 x-ccdn-cachettl: 604800
-nginx-hit: 1
-age: 6649
+age: 1
 accept-ranges: bytes
 

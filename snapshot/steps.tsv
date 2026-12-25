@@ -19,5 +19,6 @@ symvers_alias	OK	vmlinux.symvers → Module.symvers（12344 行符号）
 patch	OK	保持原样树（dfroot.ko 的符号 CRC 需要它）
 hook_checklist	OK	见 hook_checklist.txt（PATCH_SET=none 时全 MISSING 属预期）
 build_ksu	SKIP	PATCH_SET=none，无补丁树可编
-dfroot_ko	FAIL	见 dfroot_build.log
+dfroot_prepare	OK	scripts/module.lds 已生成
+dfroot_ko	OK	244K，见 dfroot_modinfo.txt
 done	OK	stock=OK ksu=SKIP

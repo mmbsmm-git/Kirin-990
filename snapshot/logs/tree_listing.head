@@ -1,6 +1,6 @@
 total 32
 drwxr-xr-x  5 1002 1002 4096 Dec 29  2022 .
-drwxr-xr-x  3 root root 4096 Dec 25 12:10 ..
+drwxr-xr-x  3 root root 4096 Dec 25 12:40 ..
 -rw-r--r--  1 1002 1002 1005 Dec 29  2022 README_Kernel.txt
 -rwxr-xr-x  1 1002 1002  569 Dec 29  2022 README_MODULE.txt
 -rwxr-xr-x  1 1002 1002  524 Dec 29  2022 README_Version.txt
