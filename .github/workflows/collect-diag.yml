@@ -103,6 +103,7 @@ jobs:
               tree_listing.txt disk_after_unpack.txt disk_end.txt \
               makefile_toolchain_probe.txt build_ksu_build.log \
               ksu_defconfig.log dfroot_build.log dfroot_modinfo.txt \
+              dfroot_prepare.log dfroot_objcopy.err dfroot_clone.log \
               hook_checklist.txt patch_apply.log apt_install.log; do
               [ -s "$LD/$f" ] || continue
               echo "#### $f"
