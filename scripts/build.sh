@@ -454,6 +454,15 @@ else
     LKM="$WS/DFRoot/lkm"
     if [ -f "$LKM/Makefile" ]; then
       cp "$OUT_STOCK/Module.symvers" "$LKM/Module.symvers"
+      # 阶段 A 只编了 Image.gz，没跑 modules_prepare → 缺 $(objtree)/scripts/module.lds，
+      # 外部模块链接 .ko 时会报 "No rule to make target 'scripts/module.lds'"。
+      # 先补这一步（上游在 DDK 容器里 KDIR 已预置完整构建目录，故从未暴露）。
+      if make $MAKEV -C "$KROOT" O="$OUT_STOCK" modules_prepare \
+           2>&1 | tee "$LOGS/dfroot_prepare.log"; then
+        step dfroot_prepare OK "scripts/module.lds 已生成"
+      else
+        step dfroot_prepare WARN "modules_prepare 失败，见 dfroot_prepare.log"
+      fi
       # 外部模块 kbuild：源码树 -C + O= 指向已整编过的 stock 输出目录，
       # 保证用同一份 Module.symvers / autoconf.h / 编译器。
       # 注：上游 lkm/Makefile 是给 DDK 容器 + KMI 变量用的，若它自己再设
@@ -462,8 +471,17 @@ else
            2>&1 | tee "$LOGS/dfroot_build.log"; then
         KO=$(find "$LKM" -name 'dfroot*.ko' -print -quit)
         if [ -n "$KO" ]; then
-          objcopy --strip-unneeded "$KO" 2>/dev/null || true
+          # 照上游 lkm/Makefile / workflow 剥段，避免 BTF / llvm_addrsig / hyp.* 残留
+          objcopy --strip-unneeded \
+            -R .comment -R .note.gnu.build-id -R .note.gnu.property \
+            -R .note.Linux -R .note.GNU-stack \
+            -R .BTF -R .BTF.base -R .llvm_addrsig \
+            -R .hyp.text -R .hyp.bss -R .hyp.rodata -R .hyp.event_ids \
+            -R .hyp.patchable_function_entries -R .hyp.data \
+            "$KO" 2>"$LOGS/dfroot_objcopy.err" || true
           cp "$KO" "$ART/dfroot-kirin990-5.10.43.ko"
+          # exp.c 里 .incbin "ko/dfroot-android12-5.10.ko"，同名可直接塞进 App
+          cp "$KO" "$ART/dfroot-android12-5.10.ko"
           modinfo "$ART/dfroot-kirin990-5.10.43.ko" > "$LOGS/dfroot_modinfo.txt" 2>&1 || true
           step dfroot_ko OK "$(du -h "$ART/dfroot-kirin990-5.10.43.ko" | cut -f1)，见 dfroot_modinfo.txt"
         else
