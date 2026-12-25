@@ -69,7 +69,7 @@ CLANG_DIR="$TC/clang-r353983c"
 if [ -x "$CLANG_DIR/bin/clang" ]; then
   step toolchain_clang OK "已存在，跳过下载"
 else
-  if curl -fL --retry 5 --retry-all-errors --retry-delay 10 \
+  if curl -fL --retry 5 --retry-delay 10 \
        --connect-timeout 30 --max-time 1800 \
        "$CLANG_URL" -o "$TC/clang-r353983c.tar.gz" \
        && [ -s "$TC/clang-r353983c.tar.gz" ]; then
@@ -167,7 +167,7 @@ if [ -f "$DEST" ] && [ "$(stat -c %s "$DEST")" -gt 100000000 ]; then
 else
   # URL 含 & —— 必须整体加引号，否则 shell 会截断到 downloadId 为止
   if curl --fail --location --show-error --silent \
-       --retry 5 --retry-all-errors --retry-delay 10 \
+       --retry 5 --retry-delay 10 \
        --connect-timeout 30 --max-time 1800 \
        -A 'Mozilla/5.0 (X11; Linux x86_64)' -H 'Accept: */*' \
        -o "$DEST" "$DOWNLOAD_URL"; then
