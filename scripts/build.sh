@@ -341,35 +341,62 @@ elif [ -f "$BASE/boot_orig.img" ]; then
 fi
 
 if [ -f "$BOOT_IMG" ]; then
-  extract_ikconfig() {
-    # 首选内核树自带脚本
-    if [ -f "$KROOT/scripts/extract-ikconfig" ] && \
-       bash "$KROOT/scripts/extract-ikconfig" "$BOOT_IMG" > "$OUT/tas.config.ik" \
-          2>"$LOGS/ikconfig.err" && grep -q '^CONFIG_' "$OUT/tas.config.ik"; then
-      return 0
-    fi
-    # 兜底：直接定位 IKCFG_ST 之后的 gzip 流
-    python3 - "$BOOT_IMG" "$OUT/tas.config.ik" <<'PY' 2>>"$LOGS/ikconfig.err"
-import sys, zlib
-d = open(sys.argv[1], 'rb').read()
-p = d.find(b'IKCFG_ST')
-if p < 0:
-    sys.exit(1)
-for off in range(p, min(p + 64, len(d))):
-    if d[off:off+2] != b'\x1f\x8b':
-        continue
-    try:
-        out = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(d[off:])
-        open(sys.argv[2], 'wb').write(out)
-        sys.exit(0)
-    except Exception:
-        pass
-sys.exit(1)
+  # 华为 boot.img 的 kernel 段是 gzip 压缩的，IKCFG_ST 只存在于解压后的
+  # Image 里，直接对 boot.img 跑 extract-ikconfig 一定找不到。
+  # 这里完整解包：Android boot header → kernel 段 → gzip 解压 → IKCFG_ST+gzip。
+  python3 - "$BOOT_IMG" "$OUT/tas.config.ik" "$OUT/Image.ik" <<'PY' 2>"$LOGS/ikconfig.err"
+import sys, struct, zlib
+src, cfgout, imgout = sys.argv[1], sys.argv[2], sys.argv[3]
+d = open(src, 'rb').read()
+cands = []
+def scan(tag, buf):
+    p = buf.find(b'IKCFG_ST')
+    if p < 0: return False
+    for off in range(p, min(p + 128, len(buf))):
+        if buf[off:off+2] != b'\x1f\x8b': continue
+        try:
+            c = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(buf[off:])
+            if b'CONFIG_' in c[:4096]:
+                open(cfgout, 'wb').write(c)
+                print('%s: IKCFG_ST at 0x%x, gzip at 0x%x, config %d bytes' % (tag, p, off, len(c)))
+                return True
+        except Exception: pass
+    return False
+# 1) 直接扫原始文件（未压缩内核 / 已经拆出的 Image）
+if scan('raw', d): sys.exit(0)
+# 2) Android bootimg：取 kernel_size / page_size，定位 kernel 段
+if d[:8] == b'ANDROID!':
+    ks, ka, rs, ra, ss, sa, ta, ps, hv, ov = struct.unpack_from('<10I', d, 8)
+    print('bootimg v%d kernel_size=0x%x page_size=%d' % (hv, ks, ps))
+    k = d[ps:ps + ks]
+    if k[:2] == b'\x1f\x8b':
+        try:
+            k = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(k)
+            open(imgout, 'wb').write(k)
+            print('kernel gz decompressed: %d bytes' % len(k))
+        except Exception as e:
+            print('kernel gzip fail:', e); sys.exit(1)
+    if scan('kernel', k): sys.exit(0)
+# 3) 全文件暴力找 gzip 流后扫
+for mag in (b'\x1f\x8b\x08', b'\x04\x22\x4d\x18'):
+    p = 0
+    while True:
+        p = d.find(mag, p)
+        if p < 0: break
+        try:
+            c = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(d[p:])
+            if len(c) > 1000000 and scan('gzip@0x%x' % p, c): sys.exit(0)
+        except Exception: pass
+        p += 1
+print('IKCFG not found'); sys.exit(1)
 PY
-  }
-  if extract_ikconfig && grep -q '^CONFIG_' "$OUT/tas.config.ik"; then
+  if grep -q '^CONFIG_' "$OUT/tas.config.ik" 2>/dev/null; then
     cp -f "$OUT/tas.config.ik" "$OUT/tas.config"
     step ikconfig OK "从 boot 镜像抠出 $(grep -c '^CONFIG_' "$OUT/tas.config") 项配置"
+    # 顺带把内核版本串留档，确认是不是当前在跑的那颗
+    grep -a -m1 -o 'Linux/arm64 [0-9.]* Kernel Configuration' "$OUT/tas.config.ik" \
+      > "$LOGS/kernel_version.txt" 2>/dev/null || true
+    grep -a -m1 'CONFIG_CC_VERSION_TEXT' "$OUT/tas.config.ik" >> "$LOGS/kernel_version.txt" 2>/dev/null || true
   else
     step ikconfig WARN "未抠出 ikconfig，见 ikconfig.err；回退 baseline/tas.config 或内置 defconfig"
   fi
@@ -588,8 +615,8 @@ collect "$OUT_STOCK" stock
 collect "$OUT_KSU" ksu
 
 # 真机 ikconfig 与官方包 defconfig 差异：关键项对照 + 限量 unified diff
-if [ -f "$OUT/tas.config.ik" ] && [ -f "$ART/stock/final.config" ]; then
-  python3 - "$OUT/tas.config.ik" "$ART/stock/final.config" "$LOGS/config_diff.txt" <<'PY'
+if [ -f "$OUT/tas.config" ] && [ -f "$ART/stock/final.config" ]; then
+  python3 - "$OUT/tas.config" "$ART/stock/final.config" "$LOGS/config_diff.txt" <<'PY'
 import sys, re, difflib
 a, b, o = sys.argv[1], sys.argv[2], sys.argv[3]
 def load(p):
@@ -626,7 +653,7 @@ for k, why in [('KPROBES', 'dfroot.c 的 register_kprobe 依赖'),
 out += ['', '## unified diff（前 200 行）', '```']
 la = open(a, errors='replace').read().splitlines()
 lb = open(b, errors='replace').read().splitlines()
-out += list(difflib.unified_diff(la, lb, 'tas.config.ik', 'final.config', n=1))[:200]
+out += list(difflib.unified_diff(la, lb, 'tas.config', 'final.config', n=1))[:200]
 out += ['```']
 open(o, 'w').write('\n'.join(out) + '\n')
 PY
@@ -634,7 +661,7 @@ PY
   step config_diff OK "$(grep -c '| .**≠**' "$LOGS/config_diff.txt" 2>/dev/null || echo 0) 项关键配置不一致，见 config_diff.txt"
 fi
 # 真机 config 本身也留一份给 API 直接读
-[ -f "$OUT/tas.config.ik" ] && cp -f "$OUT/tas.config.ik" "$ART/tas.config.ik" 2>/dev/null || true
+[ -f "$OUT/tas.config" ] && cp -f "$OUT/tas.config" "$ART/tas.config.ik" 2>/dev/null || true
 
 [ -f "$OUT/steps.tsv" ] && cp "$OUT/steps.tsv" "$ART/steps.tsv"
 cp -r "$LOGS" "$ART/logs" 2>/dev/null || true
@@ -652,7 +679,7 @@ KSU_STATUS=$(awk -F'\t' '$1=="build_ksu"{print $2}' "$STATUS" | tail -1)
   echo "| 阶段 A 原样树 | **$STOCK_STATUS** |"
   echo "| 阶段 B 补丁树 | **$KSU_STATUS** |"
   echo "| 补丁集 | \`$PATCH_SET\` |"
-  echo "| 配置 | $([ -f "$OUT/tas.config.ik" ] && echo '真机 boot.img 离线 ikconfig' || { [ -f "$OUT/tas.config" ] && echo 'baseline/tas.config'; } || echo 'merge_kirin990_defconfig（内置）') |"
+  echo "| 配置 | $([ -f "$OUT/tas.config" ] && echo '真机 config（离线 ikconfig / baseline）' || echo 'merge_kirin990_defconfig（内置）') |"
   echo "| 工具链 | $(basename "$CLANG_DIR")（$("$CLANG_DIR/bin/clang" --version 2>/dev/null | sed -n 's/.*clang version \([0-9.]*\).*/\1/p' | head -1)）+ aarch64-linux-android-4.9 |"
   echo
   echo "产物：\`stock/Module.symvers\`（dfroot.ko 对 CRC）、\`stock/Image.gz\`、\`ksu/Image.gz\`、\`logs/\`"
