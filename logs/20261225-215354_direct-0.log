@@ -1,0 +1,47 @@
+==== start base ====
+cpu pair: 0,1 · 1.95 GHz
+<k> GhostLock 1.2+593 build 2026-11-11 13:42:37
+<k> debug log: Download/ghostlock-debug-log/20261225-215354/ghostlock-direct-0.log
+<k> debug dump dir: /storage/emulated/0/Download/ghostlock-debug-log/20261225-215354
+<k> ksud ready: /data/app/~~ajfqhAqjmZ677OMxPjY-Eg==/com.rifsxd.ksunext-dk2zDBXN2CSYDvLz5UzQOQ==/lib/arm64/libksud.so
+<k> profile: hasProfile=true invalid=0 release=5.10.43
+<k> runtime profile written: profile.conf/profile.bin
+<b> starting native: /data/app/~~in-MspIfgKEAT4M90RKVJA==/com.ghostlock.app-PGfsiejb9RAISHIig9psGQ==/lib/arm64/libghostlock.so
+[*] kernel: 5.10.43
+[+] resolved profile loaded: 5.10.43
+[*] cpu pair: main=0 consumer=1
+[*] debug.execution.begin release=5.10.43
+[*] debug.execution.recommended_cpus.main=0
+[*] debug.execution.recommended_cpus.consumer=1
+[*] debug.execution.selected_cpus.main=0
+[*] debug.execution.selected_cpus.consumer=1
+[*] debug.execution.end
+[*] soc: qcom/other; kernel_phys_load=0x7f000
+[*] init_cred image=ffffffc0834a46a8 alias=ffffff80035236a8
+[*] root script written path=/data/user/0/com.ghostlock.app/files/.ghostlock_root.sh bytes=6525
+[*] iomem cache: no usable dump, keeping the built-in geometry
+[+] startup context pid=7465 uid=10287 euid=10287 gid=10287 egid=10287 boot_ms=26569 attr=u:r:untrusted_app:s0:c31,c257,c512,c768 enforce=unreadable
+[+] startup limits pid=7465 NoNewPrivs=0 Seccomp=2 Seccomp_filters=1
+[+] build config pid=7465 label=ghostlock_oplus slide=pselect main=pselect
+[+] p0 profile pid=7465 phys_offset=0000000000000000 kernel_phys_load=000000000007f000 delta=000000000007f000 slide_logger=ffffff80035078d0 bootid_data=ffffff8003eb8d1c init_task=ffffff80035137c0 root_tg=ffffff8003d05780 sysctl_bootid=ffffff8003eb8d1c
+[*] p0 kernel_phys_load=000000000007f000 delta=000000000007f000
+[*] main thread running on cpu=0
+[*] [T+0ms] exploit start
+[-] SELinux enforce unreadable; assuming enforcing and running W1
+[*] [T+2ms] pre-W1 drain
+[*] W1: SELinux attempt 1/1
+[*] === W1: SELinux === target=0xffffff8003e92ae8 mode=1 leaf=0
+[*] [T+315ms]   heap spray start
+[*] [spray] mm spray + kernelsnitch ready (cpu=8) +420ms
+[*] [spray] finding futex collisions... +1145ms
+[*] [spray] early collision screen 16/7 at 31%
+[*] [spray] futex collisions found +2455ms
+[*] [spray] mm_struct leaked=0xffffff8096b43fc0 +2615ms
+[*] [spray] payload ready +2619ms
+[-] page ffffff8096b40000 stores an even byte over selinux_state.initialized; taking another
+[-] prepare_kernel_page retry 1/4 +2883ms
+[*] [spray] mm spray + kernelsnitch ready (cpu=8) +448ms
+[*] [spray] finding futex collisions... +1156ms
+<b> native exited code=137
+<k> result: exploit failed (exit code=137)
+exit code=137
