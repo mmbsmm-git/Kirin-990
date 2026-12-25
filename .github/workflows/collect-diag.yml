@@ -87,6 +87,12 @@ jobs:
             fi
             echo '```'
             echo ""
+            echo "### 编译日志关键行（MODPOST / SYMVERS / Error）"
+            echo '```'
+            BL="$LD/build_stock_build.log"
+            [ -s "$BL" ] && grep -nE 'MODPOST|Module.symvers|symvers|Error|error:' "$BL" | head -60 || echo '(无 build_stock_build.log)'
+            echo '```'
+            echo ""
             echo "### 关键日志（各取末尾 120 行）"
             for f in \
               build_stock_build.log stock_defconfig.log stock_olddefconfig.log \
