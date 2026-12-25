@@ -59,7 +59,9 @@ jobs:
 
     steps:
     - name: 显示运行参数
+      id: params
       run: |
+        echo "dl_hash=$(printf '%s' '${{ github.event.inputs.DOWNLOAD_URL }}' | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
         echo "::group::参数"
         echo "DOWNLOAD_URL     : ${{ github.event.inputs.DOWNLOAD_URL }}"
         echo "CLANG_URL        : ${{ github.event.inputs.CLANG_URL }}"
@@ -91,6 +93,19 @@ jobs:
       uses: pierotofy/set-swap-space@master
       with:
         swap-size-gb: 12
+
+    # 缓存的是「下载好的原包 + 工具链」，不是源码树本身：
+    # 574M 华为包 + 426M clang + gcc 4.9 clone，命中后 build.sh 自动跳过下载/解包。
+    # 解压与整编仍每次跑，保证产物新鲜；cache 上限 10GB / 7 天未命中清理。
+    - name: 恢复下载与工具链缓存
+      uses: actions/cache@v4
+      with:
+        path: |
+          ${{ steps.pwd.outputs.workspace-folder }}/AN00_HarmonyOS3_0_0_opensource_tar.gz
+          ${{ steps.pwd.outputs.workspace-folder }}/toolchain
+        key: kirin990-dl-v1-${{ steps.params.outputs.dl_hash }}
+        restore-keys: |
+          kirin990-dl-v1-
 
     - name: 拉取预构建镜像（不存在才构建并固化一次）
       run: |
@@ -213,3 +228,21 @@ jobs:
           ${{ steps.pwd.outputs.workspace-folder }}/out/summary.md
           ${{ steps.pwd.outputs.workspace-folder }}/out/steps.tsv
           ${{ steps.pwd.outputs.workspace-folder }}/out/artifacts/
+
+    # 把源码树里的关键文本抽成 snapshot/ 推回仓库，contents API 可直接读。
+    # 只放文本与配置；推送失败不影响编译结论。
+    - name: 固化源码快照（供 API 直接阅读）
+      if: always()
+      continue-on-error: true
+      run: |
+        bash scripts/make-snapshot.sh "${{ steps.pwd.outputs.workspace-folder }}" "${{ github.workspace }}"
+        git add -A snapshot
+        if git diff --cached --quiet; then
+          echo "快照无变化，跳过提交"
+        else
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "snapshot: run ${{ github.run_id }}"
+          git pull --rebase origin main || true
+          git push origin HEAD:main
+        fi
