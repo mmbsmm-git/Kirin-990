@@ -93,6 +93,16 @@ jobs:
               tail -n 120 "$LD/$f"
               echo '```'
             done
+            # clang 候选探测日志（名字带序号，用 glob 收，只看首尾关键信息）
+            for f in $(find "$LD" -maxdepth 1 -type f \
+                        \( -name 'clang_*_headers.txt' -o -name 'clang_*_download.err' -o -name 'clang_*_unpack.err' \) \
+                        | sort | head -12); do
+              [ -s "$f" ] || continue
+              echo "#### ${f#$LD/}"
+              echo '```'
+              tail -n 12 "$f"
+              echo '```'
+            done
           } > "$B"
 
           # GitHub issue comment 上限 65536 字符，留余量
