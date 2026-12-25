@@ -65,26 +65,52 @@ df -h "$WS" | tee "$LOGS/disk_start.txt"
 ###############################################################################
 log "1/6 下载 AOSP 工具链（对齐 README_Kernel.txt：clang-r353983c / gcc 4.9）"
 
-CLANG_DIR="$TC/clang-r353983c"
-if [ -x "$CLANG_DIR/bin/clang" ]; then
-  step toolchain_clang OK "已存在，跳过下载"
-else
+# 本树 include/linux/compiler-clang.h 要求 Clang >= 10.0.1，
+# README 写的 r353983c 是 clang 9.0.3，必定在 scripts/mod 阶段 #error。
+# Makefile 里的 CLANG_PREBUILTS_PATH 指向 clang-r416183b1，那才是配套工具链。
+# 不同 AOSP tag 里目录名不一，这里按候选依次试，用 clang --version 主版本判定。
+CLANG_MIN_MAJOR=10
+CLANG_CANDIDATES=(
+  "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/android-12.0.0_r1/clang-r416183b1.tar.gz"
+  "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/android-12.0.0_r1/clang-r416183b.tar.gz"
+  "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/android-11.0.0_r1/clang-r383902b.tar.gz"
+  "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/android-11.0.0_r1/clang-r399163b.tar.gz"
+  "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/master/clang-r416183b1.tar.gz"
+  "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/android-10.0.0_r1/clang-r353983c.tar.gz"
+)
+[ -n "${CLANG_URL:-}" ] && CLANG_CANDIDATES=("$CLANG_URL" "${CLANG_CANDIDATES[@]}")
+
+clang_major() { "$1/bin/clang" --version 2>/dev/null | sed -n 's/.*clang version \([0-9][0-9]*\)\..*/\1/p' | head -1; }
+
+CLANG_DIR=""
+idx=0
+for u in "${CLANG_CANDIDATES[@]}"; do
+  idx=$((idx+1))
+  tgz="$TC/clang-cand-$idx.tar.gz"
+  dir="$TC/clang-cand-$idx"
   # 容器是 ubuntu:20.04 (curl 7.68.0)，不能用 7.71.0 才有的 --retry-all-errors
-  if curl -fL --retry 5 --retry-delay 10 \
+  if curl -fL --retry 2 --retry-delay 5 \
        --connect-timeout 30 --max-time 1800 \
-       -D "$LOGS/clang_headers.txt" \
-       "$CLANG_URL" -o "$TC/clang-r353983c.tar.gz" \
-       2> "$LOGS/clang_download.err" \
-       && [ -s "$TC/clang-r353983c.tar.gz" ]; then
-    mkdir -p "$CLANG_DIR"
-    if tar -xf "$TC/clang-r353983c.tar.gz" -C "$CLANG_DIR" 2>"$LOGS/clang_unpack.err"; then
-      step toolchain_clang OK "下载并解包 $(du -h "$TC/clang-r353983c.tar.gz" | cut -f1)"
-    else
-      step toolchain_clang FAIL "解包失败，见 clang_unpack.err；换 CLANG_URL 重跑"
+       -D "$LOGS/clang_${idx}_headers.txt" \
+       "$u" -o "$tgz" 2>"$LOGS/clang_${idx}_download.err" \
+       && [ -s "$tgz" ] \
+       && mkdir -p "$dir" \
+       && tar -xf "$tgz" -C "$dir" 2>"$LOGS/clang_${idx}_unpack.err" \
+       && [ -x "$dir/bin/clang" ]; then
+    v=$(clang_major "$dir")
+    if [ -n "$v" ] && [ "$v" -ge "$CLANG_MIN_MAJOR" ]; then
+      CLANG_DIR="$dir"
+      step toolchain_clang OK "候选 $idx 命中 clang $v（$(du -h "$tgz" | cut -f1)）：$u"
+      break
     fi
+    step toolchain_clang WARN "候选 $idx 为 clang ${v:-?}，低于 $CLANG_MIN_MAJOR，跳过"
   else
-    step toolchain_clang FAIL "clang 包下载失败；在 workflow 输入 CLANG_URL 换镜像后重跑"
+    step toolchain_clang WARN "候选 $idx 下载/解包失败，见 clang_${idx}_*.err：$u"
   fi
+done
+if [ -z "$CLANG_DIR" ]; then
+  step toolchain_clang FAIL "所有候选都不可用；用 CLANG_URL 指定 clang>=10.0.1 的 tar.gz"
+  CLANG_DIR="$TC/clang-cand-1"   # 让后续步骤给出明确失败而不是 undefined
 fi
 
 clone_gcc() {
