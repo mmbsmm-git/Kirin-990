@@ -47,13 +47,16 @@ if [ -n "$SYM" ]; then
   } > "$DST/symvers.head"
 fi
 
-for f in makefile_toolchain_probe.txt kernel_version.txt clang_version.txt download_headers.txt; do
+for f in makefile_toolchain_probe.txt kernel_version.txt clang_version.txt download_headers.txt \
+         config_diff.txt ikconfig.err; do
   pick "$WS/out/logs/$f" "$DST/logs/$f"
 done
 if [ -f "$WS/out/logs/tree_listing.txt" ]; then
   head -400 "$WS/out/logs/tree_listing.txt" > "$DST/logs/tree_listing.head"
 fi
 
+pick "$WS/out/artifacts/tas.config.ik" "$DST/tas.config.ik"
+pick "$WS/out/artifacts/config_diff.txt" "$DST/config_diff.txt"
 pick "$WS/out/steps.tsv" "$DST/steps.tsv"
 pick "$WS/out/summary.md" "$DST/summary.md"
 
