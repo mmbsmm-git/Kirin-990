@@ -69,9 +69,12 @@ CLANG_DIR="$TC/clang-r353983c"
 if [ -x "$CLANG_DIR/bin/clang" ]; then
   step toolchain_clang OK "已存在，跳过下载"
 else
+  # 容器是 ubuntu:20.04 (curl 7.68.0)，不能用 7.71.0 才有的 --retry-all-errors
   if curl -fL --retry 5 --retry-delay 10 \
        --connect-timeout 30 --max-time 1800 \
+       -D "$LOGS/clang_headers.txt" \
        "$CLANG_URL" -o "$TC/clang-r353983c.tar.gz" \
+       2> "$LOGS/clang_download.err" \
        && [ -s "$TC/clang-r353983c.tar.gz" ]; then
     mkdir -p "$CLANG_DIR"
     if tar -xf "$TC/clang-r353983c.tar.gz" -C "$CLANG_DIR" 2>"$LOGS/clang_unpack.err"; then
@@ -166,14 +169,17 @@ if [ -f "$DEST" ] && [ "$(stat -c %s "$DEST")" -gt 100000000 ]; then
   step download OK "已存在，跳过下载"
 else
   # URL 含 & —— 必须整体加引号，否则 shell 会截断到 downloadId 为止
+  # 同上：curl 7.68.0 无 --retry-all-errors；-D / stderr 留档便于下次直接看状态码
   if curl --fail --location --show-error --silent \
        --retry 5 --retry-delay 10 \
        --connect-timeout 30 --max-time 1800 \
        -A 'Mozilla/5.0 (X11; Linux x86_64)' -H 'Accept: */*' \
-       -o "$DEST" "$DOWNLOAD_URL"; then
+       -D "$LOGS/download_headers.txt" \
+       -o "$DEST" "$DOWNLOAD_URL" \
+       2> "$LOGS/download_curl.err"; then
     step download OK "$(du -h "$DEST" | cut -f1)"
   else
-    step download FAIL "curl 失败；检查下载中心直链是否需要 Referer/Cookie"
+    step download FAIL "curl 失败；看 download_curl.err / download_headers.txt 定状态码"
   fi
 fi
 
@@ -279,13 +285,13 @@ config_into() {
   local out="$1" tag="$2"
   if [ -f "$BASE/tas.config" ]; then
     cp "$BASE/tas.config" "$out/.config"
-    if make $MAKEV O="$out" olddefconfig >"$LOGS/${tag}_olddefconfig.log" 2>&1; then
+    if make $MAKEV -C "$KROOT" O="$out" olddefconfig >"$LOGS/${tag}_olddefconfig.log" 2>&1; then
       step "${tag}_config" OK "baseline/tas.config → olddefconfig"
     else
       step "${tag}_config" FAIL "olddefconfig 失败，见 ${tag}_olddefconfig.log"
     fi
   elif [ -n "$KROOT" ]; then
-    if make $MAKEV O="$out" merge_kirin990_defconfig >"$LOGS/${tag}_defconfig.log" 2>&1; then
+    if make $MAKEV -C "$KROOT" O="$out" merge_kirin990_defconfig >"$LOGS/${tag}_defconfig.log" 2>&1; then
       step "${tag}_config" OK "merge_kirin990_defconfig（无 baseline/tas.config，走内置 defconfig）"
     else
       step "${tag}_config" FAIL "merge_kirin990_defconfig 失败，见 ${tag}_defconfig.log"
@@ -297,7 +303,7 @@ config_into() {
 
 build_into() {
   local out="$1" tag="$2" target="${3:-Image.gz}"
-  if make $MAKEV O="$out" -j"$MAKE_JOBS" "$target" \
+  if make $MAKEV -C "$KROOT" O="$out" -j"$MAKE_JOBS" "$target" \
        2>&1 | tee "$LOGS/${tag}_build.log"; then
     step "$tag" OK "$target 编译完成"
     return 0
