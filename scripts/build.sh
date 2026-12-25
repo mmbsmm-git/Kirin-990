@@ -316,12 +316,77 @@ MAKEV="ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- CLANG_TRIPLE=aarch64-linu
 # 原 REAL_CC 在本树 Makefile 里不存在，删掉。
 MAKEV="$MAKEV CLANG_PREBUILTS_PATH=$CLANG_DIR/ CONFIG_SECTION_MISMATCH_WARN_ONLY=y"
 
+###############################################################################
+# 2b. 真机内核配置：离线从 boot.img 抠 ikconfig，完全不碰 /proc
+###############################################################################
+# HarmonyOS 对 app 域收紧了整个 procfs（连 /proc/version 都 Permission denied），
+# 但 /proc/config.gz 节点存在即证明 CONFIG_IKCONFIG_PROC=y → CONFIG_IKCONFIG=y，
+# ikconfig 数据块一定嵌在内核镜像里，extract-ikconfig 可离线取出。
+# 优先级：BOOT_IMG_URL > baseline/boot_orig.img > baseline/tas.config > 内置 defconfig
+log "2b. 真机 config（离线 ikconfig）"
+
+BOOT_IMG="$OUT/boot_orig.img"
+BOOT_IMG_URL=${BOOT_IMG_URL:-""}
+if [ -n "$BOOT_IMG_URL" ]; then
+  if curl -fL --retry 3 --connect-timeout 30 "$BOOT_IMG_URL" -o "$BOOT_IMG" \
+        >"$LOGS/boot_download.log" 2>&1; then
+    step boot_img OK "BOOT_IMG_URL 下载 $(du -h "$BOOT_IMG" | cut -f1)"
+  else
+    step boot_img WARN "BOOT_IMG_URL 下载失败，见 boot_download.log"
+    rm -f "$BOOT_IMG"
+  fi
+elif [ -f "$BASE/boot_orig.img" ]; then
+  cp -f "$BASE/boot_orig.img" "$BOOT_IMG"
+  step boot_img OK "baseline/boot_orig.img（$(du -h "$BOOT_IMG" | cut -f1)）"
+fi
+
+if [ -f "$BOOT_IMG" ]; then
+  extract_ikconfig() {
+    # 首选内核树自带脚本
+    if [ -f "$KROOT/scripts/extract-ikconfig" ] && \
+       bash "$KROOT/scripts/extract-ikconfig" "$BOOT_IMG" > "$OUT/tas.config.ik" \
+          2>"$LOGS/ikconfig.err" && grep -q '^CONFIG_' "$OUT/tas.config.ik"; then
+      return 0
+    fi
+    # 兜底：直接定位 IKCFG_ST 之后的 gzip 流
+    python3 - "$BOOT_IMG" "$OUT/tas.config.ik" <<'PY' 2>>"$LOGS/ikconfig.err"
+import sys, zlib
+d = open(sys.argv[1], 'rb').read()
+p = d.find(b'IKCFG_ST')
+if p < 0:
+    sys.exit(1)
+for off in range(p, min(p + 64, len(d))):
+    if d[off:off+2] != b'\x1f\x8b':
+        continue
+    try:
+        out = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(d[off:])
+        open(sys.argv[2], 'wb').write(out)
+        sys.exit(0)
+    except Exception:
+        pass
+sys.exit(1)
+PY
+  }
+  if extract_ikconfig && grep -q '^CONFIG_' "$OUT/tas.config.ik"; then
+    cp -f "$OUT/tas.config.ik" "$OUT/tas.config"
+    step ikconfig OK "从 boot 镜像抠出 $(grep -c '^CONFIG_' "$OUT/tas.config") 项配置"
+  else
+    step ikconfig WARN "未抠出 ikconfig，见 ikconfig.err；回退 baseline/tas.config 或内置 defconfig"
+  fi
+fi
+
+if [ ! -f "$OUT/tas.config" ] && [ -f "$BASE/tas.config" ]; then
+  cp -f "$BASE/tas.config" "$OUT/tas.config"
+  step ikconfig OK "baseline/tas.config（手工导出）"
+fi
+[ -f "$OUT/tas.config" ] || step ikconfig SKIP "无真机 config，走 merge_kirin990_defconfig"
+
 config_into() {
   local out="$1" tag="$2"
-  if [ -f "$BASE/tas.config" ]; then
-    cp "$BASE/tas.config" "$out/.config"
+  if [ -f "$OUT/tas.config" ]; then
+    cp "$OUT/tas.config" "$out/.config"
     if make $MAKEV -C "$KROOT" O="$out" olddefconfig >"$LOGS/${tag}_olddefconfig.log" 2>&1; then
-      step "${tag}_config" OK "baseline/tas.config → olddefconfig"
+      step "${tag}_config" OK "真机 ikconfig → olddefconfig"
     else
       step "${tag}_config" FAIL "olddefconfig 失败，见 ${tag}_olddefconfig.log"
     fi
@@ -472,7 +537,8 @@ else
         KO=$(find "$LKM" -name 'dfroot*.ko' -print -quit)
         if [ -n "$KO" ]; then
           # 照上游 lkm/Makefile / workflow 剥段，避免 BTF / llvm_addrsig / hyp.* 残留
-          objcopy --strip-unneeded \
+          # 裸 objcopy 是 x86 版，不认 aarch64 ko；用同套 clang 的 llvm-objcopy
+          "$CLANG_DIR/bin/llvm-objcopy" --strip-unneeded \
             -R .comment -R .note.gnu.build-id -R .note.gnu.property \
             -R .note.Linux -R .note.GNU-stack \
             -R .BTF -R .BTF.base -R .llvm_addrsig \
@@ -482,7 +548,11 @@ else
           cp "$KO" "$ART/dfroot-kirin990-5.10.43.ko"
           # exp.c 里 .incbin "ko/dfroot-android12-5.10.ko"，同名可直接塞进 App
           cp "$KO" "$ART/dfroot-android12-5.10.ko"
-          modinfo "$ART/dfroot-kirin990-5.10.43.ko" > "$LOGS/dfroot_modinfo.txt" 2>&1 || true
+          if command -v modinfo >/dev/null 2>&1; then
+            modinfo "$ART/dfroot-kirin990-5.10.43.ko" > "$LOGS/dfroot_modinfo.txt" 2>&1 || true
+          else
+            readelf -h "$ART/dfroot-kirin990-5.10.43.ko" > "$LOGS/dfroot_modinfo.txt" 2>&1 || true
+          fi
           step dfroot_ko OK "$(du -h "$ART/dfroot-kirin990-5.10.43.ko" | cut -f1)，见 dfroot_modinfo.txt"
         else
           step dfroot_ko FAIL "make 成功但未找到 dfroot*.ko"
@@ -517,6 +587,55 @@ collect() {
 collect "$OUT_STOCK" stock
 collect "$OUT_KSU" ksu
 
+# 真机 ikconfig 与官方包 defconfig 差异：关键项对照 + 限量 unified diff
+if [ -f "$OUT/tas.config.ik" ] && [ -f "$ART/stock/final.config" ]; then
+  python3 - "$OUT/tas.config.ik" "$ART/stock/final.config" "$LOGS/config_diff.txt" <<'PY'
+import sys, re, difflib
+a, b, o = sys.argv[1], sys.argv[2], sys.argv[3]
+def load(p):
+    d = {}
+    for ln in open(p, errors='replace'):
+        ln = ln.strip()
+        m = re.match(r'^CONFIG_([A-Z0-9_]+)=(.*)$', ln)
+        if m: d[m.group(1)] = m.group(2)
+        else:
+            m = re.match(r'^# CONFIG_([A-Z0-9_]+) is not set$', ln)
+            if m: d[m.group(1)] = 'not set'
+    return d
+A, B = load(a), load(b)
+KEY = re.compile(r'^(KPROBES|KPROBE_EVENTS|MODULES|MODVERSIONS|MODULE_SIG|MODULE_SIG_FORCE|'
+  r'IKCONFIG|KALLSYMS|KALLSYMS_ALL|LOCALVERSION|HKIP_|HUAWEI_|HW_ROOT|KSU|CFI_CLANG|'
+  r'SHADOW_CALL_STACK|LTO_CLANG|SECCOMP|STRICT_KERNEL_RWX|DEBUG_RODATA|CC_IS_CLANG|CLANG_VERSION)')
+keys = sorted(set(k for k in set(A) | set(B) if KEY.match(k)))
+out = ['# 真机 ikconfig vs merge_kirin990_defconfig', '',
+       '| 配置项 | 真机 | 官方包 | 差异 |', '|---|---|---|---|']
+diffkeys = []
+for k in keys:
+    x, y = A.get(k, '(缺)'), B.get(k, '(缺)')
+    flag = '' if x == y else '**≠**'
+    if flag: diffkeys.append(k)
+    out.append('| `CONFIG_%s` | `%s` | `%s` | %s |' % (k, x, y, flag))
+out += ['', '共 %d 个关键项，其中 %d 项不一致：%s' % (len(keys), len(diffkeys), ', '.join(diffkeys) or '无'),
+        '', '## 关键结论', '']
+for k, why in [('KPROBES', 'dfroot.c 的 register_kprobe 依赖'),
+               ('MODVERSIONS', '外部模块符号 CRC 校验'),
+               ('MODULE_SIG', '自编 ko 是否需要签名'),
+               ('MODULE_SIG_FORCE', '强制签名检查'),
+               ('IKCONFIG', 'ikconfig 数据是否嵌入镜像')]:
+    out.append('- `CONFIG_%s`: 真机 `%s`（%s）' % (k, A.get(k, '(缺)'), why))
+out += ['', '## unified diff（前 200 行）', '```']
+la = open(a, errors='replace').read().splitlines()
+lb = open(b, errors='replace').read().splitlines()
+out += list(difflib.unified_diff(la, lb, 'tas.config.ik', 'final.config', n=1))[:200]
+out += ['```']
+open(o, 'w').write('\n'.join(out) + '\n')
+PY
+  cp -f "$LOGS/config_diff.txt" "$ART/config_diff.txt" 2>/dev/null || true
+  step config_diff OK "$(grep -c '| .**≠**' "$LOGS/config_diff.txt" 2>/dev/null || echo 0) 项关键配置不一致，见 config_diff.txt"
+fi
+# 真机 config 本身也留一份给 API 直接读
+[ -f "$OUT/tas.config.ik" ] && cp -f "$OUT/tas.config.ik" "$ART/tas.config.ik" 2>/dev/null || true
+
 [ -f "$OUT/steps.tsv" ] && cp "$OUT/steps.tsv" "$ART/steps.tsv"
 cp -r "$LOGS" "$ART/logs" 2>/dev/null || true
 
@@ -533,7 +652,7 @@ KSU_STATUS=$(awk -F'\t' '$1=="build_ksu"{print $2}' "$STATUS" | tail -1)
   echo "| 阶段 A 原样树 | **$STOCK_STATUS** |"
   echo "| 阶段 B 补丁树 | **$KSU_STATUS** |"
   echo "| 补丁集 | \`$PATCH_SET\` |"
-  echo "| 配置 | $([ -f "$BASE/tas.config" ] && echo 'baseline/tas.config' || echo 'merge_kirin990_defconfig（内置）') |"
+  echo "| 配置 | $([ -f "$OUT/tas.config.ik" ] && echo '真机 boot.img 离线 ikconfig' || { [ -f "$OUT/tas.config" ] && echo 'baseline/tas.config'; } || echo 'merge_kirin990_defconfig（内置）') |"
   echo "| 工具链 | $(basename "$CLANG_DIR")（$("$CLANG_DIR/bin/clang" --version 2>/dev/null | sed -n 's/.*clang version \([0-9.]*\).*/\1/p' | head -1)）+ aarch64-linux-android-4.9 |"
   echo
   echo "产物：\`stock/Module.symvers\`（dfroot.ko 对 CRC）、\`stock/Image.gz\`、\`ksu/Image.gz\`、\`logs/\`"
