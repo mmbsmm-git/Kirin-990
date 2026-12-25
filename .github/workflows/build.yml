@@ -38,6 +38,10 @@ on:
         description: '可选：DFRoot 源码仓库 URL；留空跳过 dfroot.ko'
         required: false
         default: ''
+      BOOT_IMG_URL:
+        description: '可选：真机 boot_orig.img 直链（也可放 baseline/boot_orig.img）；CI 离线抠 ikconfig'
+        required: false
+        default: ''
       PUBLISH_RELEASE:
         description: '是否发 Release（默认否，只留 Artifact）'
         required: true
@@ -69,6 +73,7 @@ jobs:
         echo "PATCH_SET        : ${{ github.event.inputs.PATCH_SET }}"
         echo "MAKE_JOBS        : ${{ github.event.inputs.MAKE_JOBS }}"
         echo "DFROOT_REPO      : ${{ github.event.inputs.DFROOT_REPO }}"
+        echo "BOOT_IMG_URL     : ${{ github.event.inputs.BOOT_IMG_URL }}"
         echo "PUBLISH_RELEASE  : ${{ github.event.inputs.PUBLISH_RELEASE }}"
         echo "::endgroup::"
 
@@ -139,7 +144,8 @@ jobs:
           -e BUILD_KERNEL="${{ github.event.inputs.BUILD_KERNEL }}" \
           -e PATCH_SET="${{ github.event.inputs.PATCH_SET }}" \
           -e MAKE_JOBS="${{ github.event.inputs.MAKE_JOBS }}" \
-          -e DFROOT_REPO="${{ github.event.inputs.DFROOT_REPO }}" \
+          -e DFROOT_REPO="${{ github.event.inputs.DFROOT_REPO }}"
+          -e BOOT_IMG_URL="${{ github.event.inputs.BOOT_IMG_URL }}" \
           "$IMAGE" bash -e -c 'bash /repo/scripts/build.sh'
 
     - name: 写入 Step Summary
