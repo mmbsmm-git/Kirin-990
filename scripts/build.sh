@@ -356,6 +356,13 @@ else
   log "3/6 阶段 A：原样树"
   config_into "$OUT_STOCK" stock
   build_into "$OUT_STOCK" build_stock Image.gz || true
+  # Android common kernel 改过命名：这棵树 modpost 产出的是 vmlinux.symvers，
+  # 不是标准 Module.symvers（日志: MODPOST vmlinux.symvers）。
+  # 外部模块 modpost 只认 $(objtree)/Module.symvers，这里补一份别名。
+  if [ -f "$OUT_STOCK/vmlinux.symvers" ] && [ ! -f "$OUT_STOCK/Module.symvers" ]; then
+    cp -f "$OUT_STOCK/vmlinux.symvers" "$OUT_STOCK/Module.symvers"
+    step symvers_alias OK "vmlinux.symvers → Module.symvers（$(wc -l < "$OUT_STOCK/Module.symvers") 行符号）"
+  fi
 fi
 
 ###############################################################################
@@ -483,7 +490,7 @@ collect() {
   [ -d "$out" ] || return 0
   mkdir -p "$ART/$tag"
   for f in "$out/.config" "$out/include/generated/autoconf.h" \
-           "$out/vmlinux" "$out/Module.symvers" \
+           "$out/vmlinux" "$out/Module.symvers" "$out/vmlinux.symvers" \
            "$out/arch/arm64/boot/Image.gz" "$out/arch/arm64/boot/Image.gz-dtb"; do
     [ -f "$f" ] && cp -f "$f" "$ART/$tag/" 2>/dev/null || true
   done
@@ -509,7 +516,7 @@ KSU_STATUS=$(awk -F'\t' '$1=="build_ksu"{print $2}' "$STATUS" | tail -1)
   echo "| 阶段 B 补丁树 | **$KSU_STATUS** |"
   echo "| 补丁集 | \`$PATCH_SET\` |"
   echo "| 配置 | $([ -f "$BASE/tas.config" ] && echo 'baseline/tas.config' || echo 'merge_kirin990_defconfig（内置）') |"
-  echo "| 工具链 | clang-r353983c + aarch64-linux-android-4.9 |"
+  echo "| 工具链 | $(basename "$CLANG_DIR")（$("$CLANG_DIR/bin/clang" --version 2>/dev/null | sed -n 's/.*clang version \([0-9.]*\).*/\1/p' | head -1)）+ aarch64-linux-android-4.9 |"
   echo
   echo "产物：\`stock/Module.symvers\`（dfroot.ko 对 CRC）、\`stock/Image.gz\`、\`ksu/Image.gz\`、\`logs/\`"
   echo
