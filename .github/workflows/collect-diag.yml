@@ -78,7 +78,7 @@ jobs:
             echo ""
             echo "### 关键日志（各取末尾 120 行）"
             for f in \
-              stock_build.log stock_defconfig.log stock_olddefconfig.log \
+              build_stock_build.log stock_defconfig.log stock_olddefconfig.log \
               clang_headers.txt clang_download.err clang_unpack.err \
               clang_version.txt download_headers.txt download_curl.err \
               gzip_test.err tar_1.err tar_2.err tar_3.err tar_4.err \
