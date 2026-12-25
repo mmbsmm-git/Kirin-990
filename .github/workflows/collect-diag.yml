@@ -1,0 +1,113 @@
+name: 收集 CI 诊断（自动回传）
+
+# 目的：主构建产物放在 actions artifact 里，下载会 302 到
+# productionresultssa11.blob.core.windows.net；本 workflow 在 GitHub runner 内部
+# 取回（内网可达），把关键诊断转成 issue comment，外部只需读
+# GET /repos/{owner}/{repo}/issues/{n}/comments 即可，不再需要手动传文件。
+#
+# 主 workflow 完成时自动触发；也可手动指定 run_id 补收集历史运行。
+
+on:
+  workflow_run:
+    workflows: ["TAS-AN00 5.10.43 内核编译（CI 自行下载解压）"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: '要收集诊断的 run id（留空 = 最近一次运行）'
+        required: false
+        default: ''
+
+jobs:
+  collect:
+    name: 回传诊断
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      issues: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      RID: ${{ github.event.workflow_run.id || inputs.run_id }}
+    steps:
+      - name: 取回 artifact 并回传
+        run: |
+          set -euo pipefail
+
+          if [ -z "${RID:-}" ]; then
+            RID=$(gh api "repos/$REPO/actions/runs?per_page=1" --jq '.workflow_runs[0].id')
+          fi
+          echo "目标 run: $RID"
+
+          AID=$(gh api "repos/$REPO/actions/runs/$RID/artifacts" \
+                  --jq '.artifacts[0].id // empty')
+          if [ -z "$AID" ]; then
+            echo "该 run 没有 artifact，跳过"
+            exit 0
+          fi
+          echo "artifact id: $AID"
+
+          rm -rf /tmp/diag && mkdir -p /tmp/diag && cd /tmp/diag
+          # runner 内部访问 api.github.com 及其 302 目标不受外部网关限制
+          curl -fsSL --retry 3 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/$REPO/actions/artifacts/$AID/zip" \
+            -o a.zip
+          unzip -qo a.zip
+
+          B=/tmp/diag.md
+          {
+            echo "## CI 诊断 · run [$RID](https://github.com/$REPO/actions/runs/$RID)"
+            echo ""
+            echo "### steps.tsv"
+            echo '```'
+            cat steps.tsv 2>/dev/null || echo '(缺 steps.tsv)'
+            echo '```'
+            echo ""
+            echo "### 文件清单"
+            echo '```'
+            find . -type f ! -name a.zip | sort | head -80
+            echo '```'
+            echo ""
+            echo "### 关键日志（各取末尾 120 行）"
+            for f in \
+              logs/stock_build.log logs/stock_defconfig.log logs/stock_olddefconfig.log \
+              logs/clang_headers.txt logs/clang_download.err logs/clang_unpack.err \
+              logs/clang_version.txt logs/download_headers.txt logs/download_curl.err \
+              logs/gzip_test.err logs/tar_1.err logs/tar_2.err logs/tar_3.err logs/tar_4.err \
+              logs/README_Kernel.txt logs/README_Version.txt logs/kernel_version.txt \
+              logs/tree_listing.txt logs/disk_after_unpack.txt logs/disk_end.txt \
+              logs/makefile_toolchain_probe.txt logs/build_ksu_build.log \
+              logs/ksu_defconfig.log logs/dfroot_build.log logs/dfroot_modinfo.txt \
+              logs/hook_checklist.txt logs/patch_apply.log logs/apt_install.log; do
+              [ -s "$f" ] || continue
+              echo "#### $f"
+              echo '```'
+              tail -n 120 "$f"
+              echo '```'
+            done
+          } > "$B"
+
+          # GitHub issue comment 上限 65536 字符，留余量
+          if [ "$(wc -c < "$B")" -gt 60000 ]; then
+            head -c 60000 "$B" > /tmp/diag_trim.md
+            mv /tmp/diag_trim.md "$B"
+            echo "" >> "$B"
+            echo "(诊断过长已截断，完整日志仍在 artifact 的 logs/ 里)" >> "$B"
+          fi
+
+          NUM=$(gh api "repos/$REPO/issues?state=all&per_page=100" \
+                  --jq '.[] | select(.title=="CI 诊断回传") | .number' | head -1)
+          if [ -z "$NUM" ]; then
+            NUM=$(gh api -X POST "repos/$REPO/issues" \
+                    -f title='CI 诊断回传' \
+                    -f body='每次构建结束后自动贴出 steps.tsv 与关键日志，供外部读取。请勿手动编辑。' \
+                    --jq .number)
+          fi
+          echo "诊断 issue: #$NUM"
+
+          gh api -X POST "repos/$REPO/issues/$NUM/comments" -F "body=@$B" > /dev/null
+          echo "已回传 $(wc -c < "$B") 字节"
