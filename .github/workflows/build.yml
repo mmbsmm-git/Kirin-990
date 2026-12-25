@@ -15,9 +15,9 @@ on:
         required: true
         default: 'https://download-c1.huawei.com/download/downloadCenter?downloadId=87005650A285AB8FB8D8DB066851A61A&version=D3F4567EAEF20E1233EA9E4645706426&siteCode=worldwide'
       CLANG_URL:
-        description: 'clang-r353983c 包地址（googlesource 不通时换镜像）'
-        required: true
-        default: 'https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/android-10.0.0_r1/clang-r353983c.tar.gz'
+        description: '留空=脚本按 AOSP tag 候选自动挑 clang>=10.0.1；也可手填 tar.gz 地址'
+        required: false
+        default: ''
       BUILD_KERNEL:
         description: '是否真的编译'
         required: true
