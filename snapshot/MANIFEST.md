@@ -1,9 +1,9 @@
 # 源码快照
 
-- run: `51785758046`
-- 时间: 2026-12-25 12:55 UTC
+- run: `51789682970`
+- 时间: 2026-12-25 13:11 UTC
 - 来源: 华为下载中心 `AN00_HarmonyOS3_0_0_opensource_tar.gz`（CI 自行下载解压）
-- 内核根: `/home/runner/work/Kirin-990/Kirin-990/workspace/src/AN00_HarmonyOS3_0_0_opensource_tar.gz.unpack/Code_Opensource/kernel`
+- 内核根: `/kernel`
 
 > 只放文本与配置；1.9G 整树、Image.gz、dfroot.ko 仍在 Artifact。
 
@@ -18,7 +18,7 @@
 | `kernel/compiler-clang.h` | 2468 | `43b10fb8bc9d4c44352c1f91fd9851c0d55a0d844c6d9a7f4dfe90b971a85a7d` |
 | `kernel/setlocalversion` | 5384 | `a382c33b65651513adcf303968b65a9e28c3f01f895c11ff36d5aab963e55a86` |
 | `logs/clang_version.txt` | 441 | `0e96862edc41bfb9b4b94053d935b9d590621085db3bc4154c6aef22545b6f41` |
-| `logs/download_headers.txt` | 849 | `cb0861906907f93be5334ebff31e2914c8fa32ce9b289783ded0fe979d4ef933` |
+| `logs/download_headers.txt` | 831 | `f664009c2501b84b9b0f3563bed24d04d4510dc855c4184d6910b59f4d01bb76` |
 | `logs/kernel_version.txt` | 68 | `c3b2ebec9d789e7b22963c505ce2636da404a17c3146789efc4427055575f719` |
 | `logs/makefile_toolchain_probe.txt` | 2806 | `f6d5e21a00eeee6badd549b20addf61ead56f3e888750e91296bf97dbdd3a028` |
 | `logs/tree_listing.head` | 428 | `0ee17cd3cd39339d0d4b5c91282c378b0f3629f29e0476454367b6f78de4c6ae` |
