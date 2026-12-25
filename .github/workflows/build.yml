@@ -144,6 +144,11 @@ jobs:
       if: ${{ !cancelled() }}
       run: |
         TS="${{ steps.pwd.outputs.workspace-folder }}/out/steps.tsv"
+        # build.sh 失败不中断，这里把任何 FAIL 显式变成红叉（Artifact 仍会上传）
+        if [ -f "$TS" ] && awk -F'\t' '$2=="FAIL" {f=1} END {exit f?0:1}' "$TS"; then
+          echo "存在 FAIL 步骤，本次运行判失败；日志与 Artifact 照常保留" >&2
+          exit 1
+        fi
         if [ -f "$TS" ] && awk -F'\t' '$1=="build_stock" && $2=="OK" {ok=1} END {exit ok?0:1}' "$TS"; then
           echo "build_ok=true" >> "$GITHUB_OUTPUT"
           echo "阶段 A: OK"
