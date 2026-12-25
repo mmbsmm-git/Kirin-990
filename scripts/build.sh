@@ -120,7 +120,9 @@ done
 BINUTILS_DIR=""
 [ -n "$AS_BIN" ] && BINUTILS_DIR=$(dirname "$AS_BIN")
 
-TOOLS="as ld ld.bfd ar nm objcopy objdump ranlib readelf strip size strings addr2line"
+# elfedit 必须有：Makefile 用 $(shell which $(CROSS_COMPILE)elfedit) 推 GCC_TOOLCHAIN_DIR，
+# 找不到会让 --prefix= 变成空路径，clang 随后报 invalid argument。
+TOOLS="as ld ld.bfd ar nm objcopy objdump ranlib readelf strip size strings addr2line elfedit"
 N_LINK=0
 if [ -n "$BINUTILS_DIR" ]; then
   for t in $TOOLS; do
@@ -266,7 +268,10 @@ if [ -n "$KROOT" ]; then
   CLANG_RPATH="$(dirname "$(dirname "$KROOT")")/prebuilts/clang/host/linux-x86"
   mkdir -p "$CLANG_RPATH"
   ln -sfn "$CLANG_DIR" "$CLANG_RPATH/clang-r353983c"
-  step clang_rpath OK "$CLANG_RPATH/clang-r353983c -> $CLANG_DIR"
+  # 本树 Makefile 的 CLANG_PREBUILTS_PATH 实际指向 clang-r416183b1/，与 README 写的
+  # clang-r353983c 不一致；两个别名都指向同一份下载的 clang，双保险。
+  ln -sfn "$CLANG_DIR" "$CLANG_RPATH/clang-r416183b1"
+  step clang_rpath OK "$CLANG_RPATH/clang-r353983c + clang-r416183b1 -> $CLANG_DIR"
 
   # 只探测、不改源码：命令行变量优先级高于 Makefile 内赋值
   grep -n -E 'CROSS_COMPILE|CLANG|REAL_CC|prebuilts/clang' "$KROOT/Makefile" \
@@ -279,7 +284,11 @@ fi
 # 3. 阶段 A：原样树编译（Module.symvers 给 dfroot.ko）
 ###############################################################################
 MAKEV="ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- CLANG_TRIPLE=aarch64-linux-gnu-"
-MAKEV="$MAKEV REAL_CC=$CLANG_DIR/bin/clang CONFIG_SECTION_MISMATCH_WARN_ONLY=y"
+# Makefile: CLANG_PREBUILTS_PATH ?= $(srctree)/../../prebuilts/clang/host/linux-x86/clang-r416183b1/
+#           CLANG_PREBUILT_BIN  := $(CLANG_PREBUILTS_PATH)bin/  →  HOSTCC/CC = .../bin/clang
+# ?= 不覆盖命令行变量，这里直接指到下载的那份 clang；尾部斜杠必须保留（后面拼 bin/）。
+# 原 REAL_CC 在本树 Makefile 里不存在，删掉。
+MAKEV="$MAKEV CLANG_PREBUILTS_PATH=$CLANG_DIR/ CONFIG_SECTION_MISMATCH_WARN_ONLY=y"
 
 config_into() {
   local out="$1" tag="$2"
