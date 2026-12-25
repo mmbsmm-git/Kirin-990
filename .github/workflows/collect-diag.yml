@@ -76,6 +76,17 @@ jobs:
             find . -type f ! -name a.zip | sort | head -80
             echo '```'
             echo ""
+            echo "### config 关键项（final.config / autoconf.h）"
+            echo '```'
+            CFG=artifacts/stock/final.config
+            [ -f "$CFG" ] || CFG=final.config
+            if [ -f "$CFG" ]; then
+              grep -E 'CONFIG_(MODULES|MODVERSIONS|MODULE_SIG|MODULE_SIG_FORCE|KALLSYMS|KALLSYMS_ALL|LOCALVERSION|KSU|KPROBES|HKIP)' "$CFG" | head -60
+            else
+              echo '(无 final.config)'
+            fi
+            echo '```'
+            echo ""
             echo "### 关键日志（各取末尾 120 行）"
             for f in \
               build_stock_build.log stock_defconfig.log stock_olddefconfig.log \
